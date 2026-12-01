@@ -860,7 +860,10 @@ def megatron_prepare(
     cfgs_paths = []
     for cfg in cfgs:
         cfg_path = write_config(
-            cfg=cfg, base_dir=str(BASE_DIR.absolute()), runs_dir=runs_dir
+            cfg=cfg,
+            base_dir=str(BASE_DIR.absolute()),
+            runs_dir=runs_dir,
+            log_dir_name="prepare",
         )
         cfgs_paths.append(cfg_path)
         click.echo(
@@ -876,6 +879,7 @@ def megatron_prepare(
         cfgs_paths=cfgs_paths,
         run_date=run_date,
         nnodes=1,
+        log_dir_name="prepare",
     )
 
 
