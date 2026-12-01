@@ -26,9 +26,6 @@ from omegaconf import DictConfig, OmegaConf
 from rich.console import Console
 from rich.table import Table
 
-# Load training/.env
-# dotenv.load_dotenv()
-
 # Color Codes
 GREEN = "\033[92m"
 YELLOW = "\033[93m"
@@ -189,7 +186,6 @@ def generate_valid_combos(
                 ],
             )
 
-            # FIXME: Incorrect path displayed "Composed base configuration from /gpfs/home/bsc/bsc079516/minerva_backup/minerva-benchmarks/training/MN5-uv-venv-cuda130.yaml for:"
             if verbose:
                 print(
                     f"{PRINT_INDENT}>> Composed base configuration from {os.path.abspath(f'{config_name}.yaml')} for:"
@@ -281,6 +277,7 @@ def _single_parallelism_framework(
             grad_ctk,
             seq_len,
             attn,
+            enable_hsdp,
         ) in product(
             cfg.model.combinations.global_batch_sizes,
             cfg.model.combinations.batch_sizes,
@@ -290,6 +287,7 @@ def _single_parallelism_framework(
             cfg.model.combinations.gradient_checkpointing,
             cfg.model.combinations.max_seq_lens,
             cfg.model.combinations.attention_mechanisms,
+            cfg.model.combinations.enable_hsdp,
         ):
             # Replace combinations from cfg.trainings* into tmp_cfg.model.training.*
             # to each experiment combination
@@ -321,8 +319,6 @@ def _single_parallelism_framework(
                 grad_acc = int(gbs / (bs * total_gpus))
                 tmp_cfg.model.training.grad_accum = grad_acc
 
-                parameters_combo = f"{cfg.machine.name}/{cfg.model.name}/{cfg.framework.name}/{cfg.dataset.name}/nodes-{nodes}"
-
                 experiment_parameters = (
                     f"gbs{gbs}-bs{bs}"
                     + f"-grad_accum{grad_acc}"
@@ -350,17 +346,19 @@ def _single_parallelism_framework(
                 world_gpus = (
                     tmp_cfg.slurm.sbatch.gpus_per_node * tmp_cfg.slurm.sbatch.nodes
                 )
-                shard_size, dp_replicas, _ = (
-                    rules.MinNodesMemoryRule().compute_shard_group(
-                        tmp_cfg, world_gpus
-                    )
-                )
-                tmp_cfg.framework.shard_group_size = shard_size
-                # Tag the step id only where the layout actually changes vs
-                # full-world sharding (HSDP on FSDP), so existing job names
-                # stay comparable.
-                if parallelism == "fsdp" and shard_size < world_gpus:
-                    experiment_parameters += f"-shard{shard_size}-rep{dp_replicas}"
+
+                shard_size = world_gpus
+                dp_replicas = 1
+                if parallelism in ["fsdp", "zero2", "zero3"]:
+                    if enable_hsdp:
+                        shard_size, dp_replicas, _ = (
+                            rules.MinNodesMemoryRule().compute_shard_group(
+                                tmp_cfg, world_gpus
+                            )
+                        )
+                        tmp_cfg.framework.shard_group_size = shard_size
+
+                    experiment_parameters += f"-shard{shard_size}-dp{dp_replicas}"
 
                 msg = (
                     f"\t· parallelism: {parallelism}"
@@ -388,9 +386,9 @@ def _single_parallelism_framework(
                 )
                 yaml_filename = f"{parallelism}--{experiment_parameters}" + ".yaml"
                 if tmp_cfg.id in cfg_seen:
-                    print(
-                        f"{PRINT_INDENT}{YELLOW}Config id '{tmp_cfg.id} has been seen already, skipping duplicate...'{RESET}"
-                    )
+                    # print(
+                    #    f"{PRINT_INDENT}{YELLOW}Config id '{tmp_cfg.id} has been seen already, skipping duplicate...'{RESET}"
+                    # )
                     continue
                 cfg_seen.add(tmp_cfg.id)
 

@@ -184,7 +184,9 @@ def main(repeatid: int):
         )
     )
     warmup_num_steps = int(cfg.warmup_ratio * (steps))
-    ds_config["scheduler"]["params"]["warmup_num_steps"] = warmup_num_steps if warmup_num_steps > 0 else 1
+    ds_config["scheduler"]["params"]["warmup_num_steps"] = (
+        warmup_num_steps if warmup_num_steps > 0 else 1
+    )
     ds_config["scheduler"]["params"]["warmup_max_lr"] = cfg.lr
     ds_config["scheduler"]["params"]["warmup_min_lr"] = (
         cfg.lr - cfg.warmup_ratio * cfg.lr
@@ -192,6 +194,14 @@ def main(repeatid: int):
 
     logger.info(f"bf16: {ds_config['bf16']}")
     logger.info(f"fp16: {ds_config['fp16']}")
+    if (ds_config["zero_optimization"]["stage"]) > 1:
+        hpz = int(ds_config["zero_optimization"]["zero_hpz_partition_size"])
+        dp = world_size / hpz
+        logger.info(
+            f"zero_hpz_partition_size: {ds_config['zero_optimization']['zero_hpz_partition_size']}"
+        )
+        logger.info(f"pseudo-DP: {dp}")
+
     logger.info(
         f"train_micro_batch_size_per_gpu: {ds_config['train_micro_batch_size_per_gpu']}"
     )

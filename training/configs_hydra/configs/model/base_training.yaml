@@ -11,6 +11,7 @@ training:
   attention_mechanism: "default"       # default | flash_attn2 | flash_attn3
   epochs: null
   max_seq_len: -1
+  enable_hsdp: False
 
 combinations:
   global_batch_sizes: [256]
@@ -25,6 +26,7 @@ combinations:
   optimizer: ["adamw"]                   # Has no effect
   max_seq_lens: [1024]
   attention_mechanisms: ["flash_attn2"]  # any of: default, flash_attn2, flash_attn3
+  enable_hsdp: [True, False]
 
 name: <name of model should the same as .yaml filename> # MUST BE same as the filename
 path: <path is read from environment variable inside .env>

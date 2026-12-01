@@ -109,7 +109,10 @@ def build_srun_env():
         "PYTHONPATH": pythonpath,
         "REPEATS": str(cfg.experiment.repeat),
     }
-
+    # Only necessary for DeepSpeed "zero2" & "zero3"
+    # to set HPZ_PARTITION_SIZE
+    if cfg.framework.shard_group_size:
+        env.update({"SHARD_GROUP_SIZE": cfg.framework.shard_group_size})
     if cfg.machine.env:
         env.update(**cfg.machine.env)
     if cfg.experiment.env:
