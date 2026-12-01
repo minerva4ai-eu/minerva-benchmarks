@@ -22,8 +22,9 @@ def write_config(
     base_dir: str,
     runs_dir: str,
     dry: bool | None = False,
+    log_dir_name: str | None = None,
 ) -> str:
-    cfg_dir = u.get_cfg_folder(cfg, base_dir, runs_dir)
+    cfg_dir = u.get_cfg_folder(cfg, base_dir, runs_dir, log_dir_name)
     logger.debug("cfg_dir = %s", cfg_dir)
     cfg_path = os.path.join(cfg_dir, str(cfg.experiment.yaml_filename))
     # if not dry:
@@ -31,58 +32,6 @@ def write_config(
     os.makedirs(cfg_dir, exist_ok=True)
     OmegaConf.save(cfg, cfg_path)
     return cfg_path
-
-
-def _build_launch_folder(
-    cfg: BenchmarkConfig,
-    base_dir: Path,
-    runs_dir: Path,
-    dry: bool | None = False,
-    repeat_id: int | None = None,
-    run_date: str = "DD-MM-YYYY",
-) -> Path:
-    combo_path = u.get_cfg_folder(cfg, base_dir, runs_dir)
-    # logger.debug("combo_path = %s", combo_path)
-    experiment_config_dir = os.path.join(combo_path, "yaml-configs")
-    experiment_config_path = os.path.join(
-        experiment_config_dir, cfg.experiment.yaml_filename
-    )
-    if dry:
-        # OmegaConf.save(cfg, experiment_config_path)
-        return Path(experiment_config_path)
-    os.makedirs(combo_path, exist_ok=True)
-    os.makedirs(experiment_config_dir, exist_ok=True)
-    launch_folder = Path("")
-
-    # TODO: check desired behavior
-    # runs_dir = f"{runs_dir}-{config_name}"
-    slurm_monitor_dir = os.path.join(runs_dir, "slurm-monitor")
-    date_monitor_dir = os.path.join(slurm_monitor_dir, run_date)
-    # os.makedirs(date_monitor_dir, exist_ok=True)
-    run_id = 1
-    short_id = f"run_id-{run_id}"
-    run_monitor_dir = os.path.join(date_monitor_dir, short_id)
-    # logger.debug("run_id, short_id = %s, %s", run_id, short_id)
-    # FIXME: traceable
-    while os.path.exists(run_monitor_dir):
-        run_id += 1
-        short_id = f"run_id-{run_id}"
-        # logger.debug("run_id, short_id = %s, %s", run_id, short_id)
-        run_monitor_dir = os.path.join(date_monitor_dir, short_id)
-
-    if repeat_id:
-        run_folder = os.path.join(combo_path, short_id)
-        launch_folder = Path(run_folder, f"launch-{repeat_id}")
-        launch_folder.mkdir(parents=True, exist_ok=True)
-        cfg.run_dir = str(launch_folder)
-        if not os.path.exists(experiment_config_path):
-            OmegaConf.save(cfg, experiment_config_path)
-
-    else:
-        raise ValueError(
-            f"Argument 'repeat_id' must be provided! Instead got '{repeat_id}'"
-        )
-    return launch_folder
 
 
 def copy_scripts(cfg: BenchmarkConfig, dest: Path):
@@ -245,6 +194,7 @@ def submit_job(
     run_date: str,
     nnodes: int,
     cfgs_runs_dirs: list[str] | None = None,
+    log_dir_name: str | None = None,
 ) -> str:
 
     job_id = ""
@@ -268,7 +218,10 @@ def submit_job(
     m = cfgs[0].machine
     logger.debug("Max nodes = %s", job_nodes)
     # Get system env configs
-    minerva_dir = os.path.join(runs_dir, m.name, run_date)  # writes cfg profiles
+    # Job log dir is <runs_dir>/<log_dir_name>/<date>/<jobid>; log_dir_name
+    # defaults to the machine name (e.g. bsc-mn5-acc) and is overridden to
+    # "prepare" for the prepare jobs.
+    minerva_dir = os.path.join(runs_dir, log_dir_name or m.name, run_date)
     # Each config's results go under the runs_dir of its own profile
     yamls_results_dirs = [
         os.path.join(rd, m.name, run_date) for rd in (cfgs_runs_dirs or [])
