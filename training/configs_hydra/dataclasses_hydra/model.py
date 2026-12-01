@@ -41,6 +41,9 @@ class TrainArgsConfig:
     attention_mechanisms: list[AttentionMechanism] = field(
         default_factory=lambda: [AttentionMechanism.default]
     )
+    # Hybrid Sharded Data Parallelism
+    # Only implemented for "FSDP" parallelism, does not apply in an other case
+    enable_hsdp: list[bool] = MISSING
 
     def __post_init__(self):
         bad_precisions = set(self.precisions) - VALID_PRECISIONS
@@ -97,6 +100,7 @@ class ModelTrainingComboConfig:
     gradient_checkpointing: bool | None = True  # WARNING! Is not used in any benchmark
     enable_compile: bool | None = MISSING
     attention_mechanism: AttentionMechanism = AttentionMechanism.default
+    enable_hsdp: bool | None = MISSING
 
 
 class MegatronParallelismConfig(str, Enum):

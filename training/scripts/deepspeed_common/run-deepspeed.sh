@@ -52,6 +52,10 @@ if [ "${SLURM_PROCID}" -eq 0 ]; then
 
     # Update hpZ partition size for parallelism of stage2 and stage3 configurations only, as stage1 does not use hpZ
     HPZ_PARTITION_SIZE=$((SLURM_STEP_NUM_NODES * GPUS_PER_NODE))
+    if [ -n "${SHARD_GROUP_SIZE:-}" ]; then
+        echo "SHARD_GROUP_SIZE is set and non-empty -> setting HPZ_PARTITION_SIZE=$SHARD_GROUP_SIZE"
+        HPZ_PARTITION_SIZE="$SHARD_GROUP_SIZE"
+    fi
     sed -i "s/\"zero_hpz_partition_size\": \"{{HPZ_PARTITION_SIZE}}\"/\"zero_hpz_partition_size\": $HPZ_PARTITION_SIZE/g" "$tmp_deepspeed_config_path"
     echo "Using hpZ partition size: $HPZ_PARTITION_SIZE"
     rm "$BARRIER_FILE"
