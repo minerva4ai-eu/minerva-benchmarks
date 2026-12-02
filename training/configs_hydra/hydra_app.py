@@ -299,6 +299,7 @@ def _single_parallelism_framework(
             tmp_cfg.model.training.gradient_checkpointing = grad_ctk
             tmp_cfg.model.training.max_model_length = seq_len
             tmp_cfg.model.training.attention_mechanism = attn
+            tmp_cfg.model.training.enable_hsdp = enable_hsdp
             tmp_cfg.experiment.output_dir = outpath
             # Will bee used later to take care of configuration
             # of 1 node and 1 gpu
@@ -349,15 +350,18 @@ def _single_parallelism_framework(
 
                 shard_size = world_gpus
                 dp_replicas = 1
-                if parallelism in ["fsdp", "zero2", "zero3"]:
-                    if enable_hsdp:
+                if parallelism in ["fsdp", "zero3"]:
+                    if bool(enable_hsdp):
                         shard_size, dp_replicas, _ = (
                             rules.MinNodesMemoryRule().compute_shard_group(
                                 tmp_cfg, world_gpus
                             )
                         )
-                        tmp_cfg.framework.shard_group_size = shard_size
-
+                        tmp_cfg.framework.shard_group_size = (
+                            shard_size if dp_replicas > 1 else None
+                        )
+                    else:
+                        tmp_cfg.framework.shard_group_size = None
                     experiment_parameters += f"-shard{shard_size}-dp{dp_replicas}"
 
                 msg = (

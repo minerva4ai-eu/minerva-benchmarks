@@ -224,6 +224,7 @@ MODEL_ALIA_40B_PATH=/path/to/alia-40b
 MODEL_MISTRAL_7B_PATH=/path/to/mistral-7b
 MODEL_QWEN25_7B_PATH=/path/to/qwen2.5-7b
 MODEL_QWEN25_72B_PATH=/path/to/qwen2.5-72b
+MODEL_QWEN3_32B_PATH=/path/to/qwen3-32b
 
 # Optional, default to training/datasets/...
 # DATASET_ALPACA_PATH=
