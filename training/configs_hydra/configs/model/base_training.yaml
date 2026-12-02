@@ -14,8 +14,8 @@ training:
   enable_hsdp: False
 
 combinations:
-  global_batch_sizes: [256]
-  batch_sizes: [1, 2 , 4]
+  global_batch_sizes: [512, 1024]
+  batch_sizes: [2, 4]
   precisions: ["bf16"]
   #grad_accums: [8, 16]                 # Auto-inferred based on world-size and global_batch_sizes
   gradient_checkpointing: [True]    

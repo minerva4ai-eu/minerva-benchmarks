@@ -17,11 +17,11 @@ num_kv_heads:         8        # GQA — same ratio as Llama 3
 head_dim:             128      # 4096 / 32
 
 # attention
-attention_type:       gqa
+attention_type: gqa
 
 # GPU requirements — constraint metadata
-#min_gpus: 1
-max_gpus_scale: 16
+max_gpus_scale: 32
+
 frameworks_supported:
   - torchrun-cuda128
   - torchrun-cuda130
@@ -29,7 +29,14 @@ frameworks_supported:
   - accelerate-cuda130
   - deepspeed-cuda128
   - deepspeed-cuda130
+  - megatron-nemo-2509
 parallelism_supported:
   - fsdp
   - zero2
   - zero3
+megatron_parallelism_supported:
+  - dp
+  - tp
+  - pp
+megatron_parallelism_allowed:
+  tp: ["${arch.node.gpus_per_node}"]
