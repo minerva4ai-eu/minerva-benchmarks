@@ -17,4 +17,4 @@ sbatch:
     - "--exclusive"                           # Not touch
 
 srun:
-  hours_limit: 6
+  hours_limit: 3
