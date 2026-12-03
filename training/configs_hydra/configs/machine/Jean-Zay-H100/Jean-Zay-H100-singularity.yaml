@@ -10,6 +10,8 @@ machine:
   runtime_env_mode: singularity
   modules:
   - singularity
+  singularity_args:
+    - "--nv"
   singularity_binds:
     - "${model.path}"
 
@@ -17,3 +19,4 @@ experiment:
   env: 
     NCCL_MNNVL_ENABLE: 1
     NCCL_NET_GDR_LEVEL: SYS
+    HF_HOME: ${abs_path:.cache/huggingface}
