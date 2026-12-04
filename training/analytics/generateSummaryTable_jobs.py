@@ -363,7 +363,12 @@ def build_row(
         world_size = int(nodes) * int(gpus_per_node)
         if world_size > 1:
             row["Data Parallel (DP)"] = int(world_size) / int(shard_group_size)
-            row["TypeParallelism"] = f"{metrics.get('parallelism_type')}-hsdp"
+            # Use the value already in the row: it is the config's
+            # framework.parallelism_name, overridden by the training-summary
+            # metric when the run succeeded. For runs that never ran,
+            # metrics is empty and only the config value is available.
+            base = row.get("TypeParallelism") or metrics.get("parallelism_type")
+            row["TypeParallelism"] = f"{base}-hsdp" if base else ""
 
     # Insert the captured error into the Comment column when the experiment
     # failed. The error may be stored under the flattened key "error" or under
