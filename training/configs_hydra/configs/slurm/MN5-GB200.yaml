@@ -1,0 +1,10 @@
+defaults:
+  - base
+  - _self_
+
+sbatch:
+  gpus_per_node: ${arch.node.gpus_per_node}
+  cpus_per_task: 144
+  cpus_per_gpu: 36
+  extra_args:
+    - "--reservation=Deployment_AI"
