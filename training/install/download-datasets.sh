@@ -40,12 +40,12 @@ echo -e "${YELLOW}>>${GREEN} Downloading dataset '$dataset' in folder '$download
 hf download $dataset --repo-type dataset --local-dir "$download_folder"
 
 dataset="rajpurkar/squad_v2"
-download_folder="$datasets_path"
+download_folder="$datasets_path/squad_v2"
 echo -e "${YELLOW}>>${GREEN} Downloading dataset '$dataset' in folder '$download_folder'...${RESET}"
 hf download $dataset --repo-type dataset --local-dir "$download_folder"
 
 dataset="allenai/tulu-3-sft-mixture"
-download_folder="$datasets_path"
+download_folder="$datasets_path/tulu-3-sft-mixture"
 echo -e "${YELLOW}>>${GREEN} Downloading dataset '$dataset' in folder '$download_folder'...${RESET}"
 hf download $dataset --repo-type dataset --local-dir "$download_folder"
 

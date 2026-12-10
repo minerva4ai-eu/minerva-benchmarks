@@ -113,8 +113,10 @@ class Alia40BConfig(llm.LlamaConfig):
 MODEL_ARCHS = {
     "alia_40b": (llm.LlamaModel, Alia40BConfig),
     "llama3_70b": (llm.LlamaModel, llm.Llama3Config70B),
+    "mistral_7b": (llm.MistralModel, llm.MistralConfig7B),
     "qwen2.5_7b": (llm.Qwen2Model, llm.Qwen25Config7B),
     "qwen2.5_72b": (llm.Qwen2Model, llm.Qwen25Config72B),
+    "qwen3_32b": (llm.Qwen3Model, llm.Qwen3Config32B),
 }
 
 _args = get_megatron_parser().parse_args()
@@ -677,6 +679,7 @@ if __name__ == "__main__":
         try:
             prepare(args)
         except Exception:
+            logger.exception("Preparation failed with error!")
             sys.exit(1)
 
     else:

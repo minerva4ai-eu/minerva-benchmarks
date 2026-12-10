@@ -16,14 +16,19 @@ num_kv_heads:         4        # GQA
 head_dim:             128      # 3584 / 28
 
 # attention
-attention_type:       gqa
+attention_type: gqa
 
 
 # GPU requirements — constraint metadata
-max_gpus_scale: 16
-
+max_gpus_scale: 32
 
 frameworks_supported:
+  - torchrun-cuda128
+  - torchrun-cuda130
+  - accelerate-cuda128
+  - accelerate-cuda130
+  - deepspeed-cuda128
+  - deepspeed-cuda130
   - megatron-nemo-2509
 megatron_parallelism_supported:
   - dp

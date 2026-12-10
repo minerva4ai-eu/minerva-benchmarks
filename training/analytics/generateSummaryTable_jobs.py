@@ -149,9 +149,7 @@ NON_AGGREGATED_KEYS = {
     "EP",
 }
 
-SUMMED_KEYS = {
-    "training_throughput_tokens_per_sec_per_gpu",
-}
+SUMMED_KEYS = {}
 
 # Loss metrics are only computed by the ranks holding the last layer when
 # pipeline parallelism is active; the other ranks report 0, so only the
@@ -161,7 +159,7 @@ LOSS_KEYS = {
     "validation_loss",
 }
 
-CONFIG_TO_DISPLAY = {
+YAML_TO_DISPLAY = {
     "model.name": "Model",
     "model.path": "Model Path",
     "model.training.precision": "Precision Type",
@@ -174,6 +172,7 @@ CONFIG_TO_DISPLAY = {
     "dataset.path": "Dataset Path",
     "framework.name": "Framework",
     "framework.parallelism_name": "TypeParallelism",
+    "framework.shard_group_size": "Shard Group Size",
     "slurm.partition": "Partition",
     "slurm.sbatch.nodes": "Number of Nodes",
     "slurm.sbatch.gpus_per_node": "GPUs per Node",
@@ -260,10 +259,13 @@ def aggregate_rank_summaries(summary_paths):
         elif short_key in SUMMED_KEYS:
             combined[key] = sum(values)
         elif short_key in LOSS_KEYS:
+            # PP>1
             losses = [value for value in values if value != 0]
             combined[key] = statistics.mean(losses) if losses else 0.0
         else:
-            combined[key] = statistics.mean(values)
+            # Calculate only if not None
+            valid_values = [value for value in values if value]
+            combined[key] = statistics.mean(valid_values) if valid_values else 0.0
     return combined
 
 
@@ -335,7 +337,7 @@ def build_row(
 
     for key, value in config_values.items():
         row[f"Config.{key}"] = value
-        display_key = CONFIG_TO_DISPLAY.get(key)
+        display_key = YAML_TO_DISPLAY.get(key)
         if display_key and value not in (None, "???"):
             row[display_key] = value
 
@@ -344,6 +346,29 @@ def build_row(
         if display_key:
             row[display_key] = value
         row[key] = value
+
+    # Following if is temp hack that serves for the cases,
+    # where shard_group_size is set in the YAML config
+    # The rull is that if HSDP is to be used,
+    # then the shard_group_size must be set in the YAML config.
+    # Otherwise, the shard_group_size is set None/Null
+    #
+    # Shard Group Size is read from yaml config
+    # check YAML_TO_DISPLAY entries
+    shard_group_size = config_values.get("framework.shard_group_size")
+
+    if shard_group_size is not None:
+        nodes = config_values.get("slurm.sbatch.nodes")
+        gpus_per_node = config_values.get("slurm.sbatch.gpus_per_node")
+        world_size = int(nodes) * int(gpus_per_node)
+        if world_size > 1:
+            row["Data Parallel (DP)"] = int(world_size) / int(shard_group_size)
+            # Use the value already in the row: it is the config's
+            # framework.parallelism_name, overridden by the training-summary
+            # metric when the run succeeded. For runs that never ran,
+            # metrics is empty and only the config value is available.
+            base = row.get("TypeParallelism") or metrics.get("parallelism_type")
+            row["TypeParallelism"] = f"{base}-hsdp" if base else ""
 
     # Insert the captured error into the Comment column when the experiment
     # failed. The error may be stored under the flattened key "error" or under
@@ -434,6 +459,7 @@ def display_columns_for_rows(rows):
             and key.rsplit(".", 1)[-1] in {"TP", "PP", "DP", "CP", "SP", "EP"}
             for key in row
         )
+        or row.get("Data Parallel (DP)", "") not in ("", None)
         for row in rows
     )
     if has_parallelism_type_dict:
@@ -484,11 +510,15 @@ def main():
 
     fieldnames = display_columns_for_rows(rows)
     if args.output is None:
-        args.output = Path(
+        args.output = (
             f"analytics/results/training_summary_jobs_{'-'.join(set(args.job_ids))}.csv"
         )
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    with args.output.open("w", newline="") as csv_file:
+
+    args.output = str(args.output)
+    if not args.output.endswith(".csv"):
+        args.output = args.output + ".csv"
+    Path(args.output).parent.mkdir(parents=True, exist_ok=True)
+    with open(args.output, "w", newline="") as csv_file:
         writer = csv.DictWriter(csv_file, fieldnames=fieldnames, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(rows)

@@ -26,9 +26,6 @@ from omegaconf import DictConfig, OmegaConf
 from rich.console import Console
 from rich.table import Table
 
-# Load training/.env
-# dotenv.load_dotenv()
-
 # Color Codes
 GREEN = "\033[92m"
 YELLOW = "\033[93m"
@@ -189,7 +186,6 @@ def generate_valid_combos(
                 ],
             )
 
-            # FIXME: Incorrect path displayed "Composed base configuration from /gpfs/home/bsc/bsc079516/minerva_backup/minerva-benchmarks/training/MN5-uv-venv-cuda130.yaml for:"
             if verbose:
                 print(
                     f"{PRINT_INDENT}>> Composed base configuration from {os.path.abspath(f'{config_name}.yaml')} for:"
@@ -281,6 +277,7 @@ def _single_parallelism_framework(
             grad_ctk,
             seq_len,
             attn,
+            enable_hsdp,
         ) in product(
             cfg.model.combinations.global_batch_sizes,
             cfg.model.combinations.batch_sizes,
@@ -290,6 +287,7 @@ def _single_parallelism_framework(
             cfg.model.combinations.gradient_checkpointing,
             cfg.model.combinations.max_seq_lens,
             cfg.model.combinations.attention_mechanisms,
+            cfg.model.combinations.enable_hsdp,
         ):
             # Replace combinations from cfg.trainings* into tmp_cfg.model.training.*
             # to each experiment combination
@@ -301,6 +299,7 @@ def _single_parallelism_framework(
             tmp_cfg.model.training.gradient_checkpointing = grad_ctk
             tmp_cfg.model.training.max_model_length = seq_len
             tmp_cfg.model.training.attention_mechanism = attn
+            tmp_cfg.model.training.enable_hsdp = enable_hsdp
             tmp_cfg.experiment.output_dir = outpath
             # Will bee used later to take care of configuration
             # of 1 node and 1 gpu
@@ -321,8 +320,6 @@ def _single_parallelism_framework(
                 grad_acc = int(gbs / (bs * total_gpus))
                 tmp_cfg.model.training.grad_accum = grad_acc
 
-                parameters_combo = f"{cfg.machine.name}/{cfg.model.name}/{cfg.framework.name}/{cfg.dataset.name}/nodes-{nodes}"
-
                 experiment_parameters = (
                     f"gbs{gbs}-bs{bs}"
                     + f"-grad_accum{grad_acc}"
@@ -340,6 +337,32 @@ def _single_parallelism_framework(
                 if single_gpu_config(tmp_cfg):
                     tmp_cfg.slurm.sbatch.gpus_per_node = 1
                     tmp_cfg.slurm.sbatch.gres = "gpu:1"
+
+                # --- shard-to-fit / replicate-to-fill -------------------
+                # S = GPUs cooperating to hold one DP copy's sharded model
+                # state (auto-sized per combo from the memory rule); the rest
+                # of the world are data-parallel replicas (R = W / S).
+                # Recorded on the step config; the FSDP scripts turn it into
+                # a hybrid-sharding mesh.
+                world_gpus = (
+                    tmp_cfg.slurm.sbatch.gpus_per_node * tmp_cfg.slurm.sbatch.nodes
+                )
+
+                shard_size = world_gpus
+                dp_replicas = 1
+                if parallelism in ["fsdp", "zero3"]:
+                    if bool(enable_hsdp):
+                        shard_size, dp_replicas, _ = (
+                            rules.MinNodesMemoryRule().compute_shard_group(
+                                tmp_cfg, world_gpus
+                            )
+                        )
+                        tmp_cfg.framework.shard_group_size = (
+                            shard_size if dp_replicas > 1 else None
+                        )
+                    else:
+                        tmp_cfg.framework.shard_group_size = None
+                    experiment_parameters += f"-shard{shard_size}-dp{dp_replicas}"
 
                 msg = (
                     f"\t· parallelism: {parallelism}"
@@ -367,9 +390,9 @@ def _single_parallelism_framework(
                 )
                 yaml_filename = f"{parallelism}--{experiment_parameters}" + ".yaml"
                 if tmp_cfg.id in cfg_seen:
-                    print(
-                        f"{PRINT_INDENT}{YELLOW}Config id '{tmp_cfg.id} has been seen already, skipping duplicate...'{RESET}"
-                    )
+                    # print(
+                    #    f"{PRINT_INDENT}{YELLOW}Config id '{tmp_cfg.id} has been seen already, skipping duplicate...'{RESET}"
+                    # )
                     continue
                 cfg_seen.add(tmp_cfg.id)
 

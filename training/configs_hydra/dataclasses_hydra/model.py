@@ -41,6 +41,9 @@ class TrainArgsConfig:
     attention_mechanisms: list[AttentionMechanism] = field(
         default_factory=lambda: [AttentionMechanism.default]
     )
+    # Hybrid Sharded Data Parallelism
+    # Only implemented for "FSDP" parallelism, does not apply in an other case
+    enable_hsdp: list[bool] = MISSING
 
     def __post_init__(self):
         bad_precisions = set(self.precisions) - VALID_PRECISIONS
@@ -97,6 +100,7 @@ class ModelTrainingComboConfig:
     gradient_checkpointing: bool | None = True  # WARNING! Is not used in any benchmark
     enable_compile: bool | None = MISSING
     attention_mechanism: AttentionMechanism = AttentionMechanism.default
+    enable_hsdp: bool | None = MISSING
 
 
 class MegatronParallelismConfig(str, Enum):
@@ -129,6 +133,12 @@ class ModelConfig:
     # Cannot type check as Literal, but for now can be
     # only "dense" or "moe". Checked only on function rules.megatron_divisors
     architecture_type: str = MISSING
+
+    # Optional: pin the sharding group size (GPUs cooperating to hold one DP
+    # copy's model state) instead of the automatic "shard to fit" sizing
+    # computed by rules.MinNodesMemoryRule.compute_shard_group.
+    # Must divide the total GPU count of every step.
+    shard_group_size: int | None = None
 
     # architecture dims — used by memory rule
     total_params_billions: float = MISSING

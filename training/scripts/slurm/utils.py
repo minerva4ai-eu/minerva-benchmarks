@@ -102,13 +102,16 @@ def get_cfg_folder(
     cfg: BenchmarkConfig,
     base_dir: str,
     runs_dir: str,
+    log_dir_name: str | None = None,
 ):
     prefix = "yaml-configs"
     parameters_combo = f"{prefix}/{cfg.model.name}/{cfg.framework.name}/{cfg.framework.parallelism_name}/{cfg.dataset.name}/nodes-{cfg.slurm.sbatch.nodes}"
     if cfg.framework.megatron_parallelism:
         parameters_combo = f"{prefix}/{cfg.model.name}/{cfg.framework.name}/{cfg.dataset.name}/nodes-{cfg.slurm.sbatch.nodes}"
     results_dir = os.path.join(base_dir, runs_dir)
-    machine_results_base = os.path.join(results_dir, cfg.machine.name)
+    # Top-level dir under runs_dir defaults to the machine name;
+    # overridden to "prepare" for the prepare jobs.
+    machine_results_base = os.path.join(results_dir, log_dir_name or cfg.machine.name)
     cfg_path = os.path.join(
         machine_results_base,
         parameters_combo,
