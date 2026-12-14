@@ -300,6 +300,7 @@ def main(repeatid: int):
         max_comm_comp_overlap=args.fsdp_max_comm_comp_overlap,
         mesh=hsdp_mesh,
     )
+    fsdp_module = model  # torch.compile below may wrap `model`
     logger.info("Model wrapped with FSDP.")
 
     if args.enable_compile:
@@ -369,13 +370,17 @@ def main(repeatid: int):
                     k: v.to(local_rank, non_blocking=True) for k, v in batch.items()
                 }
 
+                is_last_micro_step = (micro_step + 1) % grad_accum_steps == 0
+                if hsdp_mesh is not None:
+                    # all-reduce between replicas only on the last micro-batch of the step
+                    fsdp_module.set_requires_all_reduce(is_last_micro_step)
                 outputs = model(**batch)
                 loss = outputs.loss / grad_accum_steps
                 loss.backward()
                 step_loss += outputs.loss.detach()
                 total_tokens_this_gpu += batch["input_ids"].numel()
 
-                if (micro_step + 1) % grad_accum_steps == 0:
+                if is_last_micro_step:
                     logger.info(
                         f"global_step:{global_step} ",
                     )
