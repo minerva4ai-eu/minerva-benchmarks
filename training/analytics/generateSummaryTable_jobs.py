@@ -367,16 +367,11 @@ def build_row(
             # metric when the run succeeded. For runs that never ran,
             # metrics is empty and only the config value is available.
             base = row.get("TypeParallelism") or metrics.get("parallelism_type")
-            framework = str(config_values.get("framework.name", ""))
-            if framework.startswith("deepspeed"):
-                # DeepSpeed with zero_hpz_partition_size is ZeRO-3 + hpZ
-                # (ZeRO++), not HSDP: gradients/optimizer states stay sharded
-                # across the whole world (no per-node replication), so DP = 1.
-                row["Data Parallel (DP)"] = 1
-                row["TypeParallelism"] = f"{base}++" if base else ""
-            else:
-                row["Data Parallel (DP)"] = int(world_size) / int(shard_group_size)
-                row["TypeParallelism"] = f"{base}-hsdp" if base else ""
+            # shard_group_size is only set for FSDP HSDP now that the
+            # DeepSpeed hpZ (ZeRO++) path has been removed, so DP here is
+            # the number of HSDP replicas.
+            row["Data Parallel (DP)"] = int(world_size) / int(shard_group_size)
+            row["TypeParallelism"] = f"{base}-hsdp" if base else ""
 
     # Insert the captured error into the Comment column when the experiment
     # failed. The error may be stored under the flattened key "error" or under
