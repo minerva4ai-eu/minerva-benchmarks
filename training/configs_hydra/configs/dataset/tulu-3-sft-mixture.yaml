@@ -1,5 +1,6 @@
 name: tulu-3-sft-mixture
-path: ${oc.env:DATASET_TULU3_PATH, ${abs_path:datasets/tulu-3-sft-mixture/data}} 
+# path to folder of training.jsonl and validation.jsonl - must run "prepare" first
+path: ${oc.env:DATASET_TULU3_PATH, ${abs_path:datasets/tulu-3-sft-mixture}} 
 task: Instruction-Finetuning
 max_seq_len: 4096
 train:
