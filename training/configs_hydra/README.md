@@ -366,7 +366,7 @@ gres: gpu:${arch.node.gpus_per_node}
 # In framework configs
 scripts:
   run: scripts/deepspeed-common/run-deepspeed.sh
-  finetune: scripts/deepspeed-common/finetune-deepspeed-pure.py
+  finetune: scripts/deepspeed-common/finetune-deepspeed.py
 ```
 
 When composing a config, Hydra resolves all interpolations to produce a fully concrete `BenchmarkConfig` object.

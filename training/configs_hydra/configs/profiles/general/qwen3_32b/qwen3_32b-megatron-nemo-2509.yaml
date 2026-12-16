@@ -1,6 +1,6 @@
 # @package _global_
 # Machine-independent benchmark profile, merged on top of --config-name at runtime:
-#   bash minerva-cli.sh run --config-name MN5-singularity --profile qwen3_23b-megatron-nemo-2509
+#   bash minerva-cli.sh run --config-name MN5-singularity --profile qwen3_32b-megatron-nemo-2509
 
 selection:
   models: [qwen3_32b]

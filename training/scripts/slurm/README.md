@@ -108,8 +108,7 @@ Options: `--configs-path PATH`, required `--config-name NAME`, `--profile NAME` 
 
 ### `results` — Collect and Merge Training Results
 
-`results` collects training summaries for Slurm job IDs (the original form,
-no subcommand needed) and has one subcommand, `merge`, for combining
+`results` collects training summaries for Slurm job IDs and has one subcommand, `merge`, for combining
 collected results CSVs.
 
 #### Collect results per job IDs
