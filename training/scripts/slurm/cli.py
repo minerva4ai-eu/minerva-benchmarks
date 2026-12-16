@@ -355,7 +355,7 @@ def run(
     cfgs_valid: list[BenchmarkConfig] = []
     cfgs_paths: list[str] = []
     # (runs_dir, configs, config paths) to submit
-    groups: list[tuple[str, list, list]] = []
+    groups: list[tuple[str, list, list, list]] = []
 
     if isinstance(yamls, tuple) and len(yamls) == 1:
         yamls: list[str] = [y.strip() for y in yamls[0].split("--yaml") if y != ""]
@@ -635,6 +635,12 @@ def run(
             )
 
         if dry_run:
+            total_cfgs = sum(len(paths) for _, _, paths, _ in groups)
+            click.echo(
+                f"\n{u.ARROW_SUB_ITEM}{u.CYAN} Dry run complete: produced "
+                f"{u.BLUE}{total_cfgs}{u.CYAN} config YAML(s) across "
+                f"{u.BLUE}{len(groups)}{u.CYAN} profile(s).{u.RESET}"
+            )
             return
 
     if len(groups) > 1:
