@@ -34,8 +34,7 @@
             "fsdp",
             "fsdp-hsdp",
             "zero2",
-            "zero3",
-            "zero3-hsdp"
+            "zero3"
           ],
           "gpus": [
             8
