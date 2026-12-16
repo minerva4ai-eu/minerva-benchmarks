@@ -350,7 +350,7 @@ def _single_parallelism_framework(
 
                 shard_size = world_gpus
                 dp_replicas = 1
-                if parallelism in ["fsdp", "zero3"]:
+                if parallelism in ["fsdp"]:
                     if bool(enable_hsdp):
                         shard_size, dp_replicas, _ = (
                             rules.MinNodesMemoryRule().compute_shard_group(

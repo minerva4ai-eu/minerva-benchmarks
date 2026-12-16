@@ -217,7 +217,12 @@ const METRICS={
  power_w:{g:MG.e,l:'Average power',u:'W',b:-1,d:'Average power (P) reported during the run. It appears to be per GPU.'},
  mem_peak_gb:{g:MG.e,l:'Peak GPU memory',u:'GB',b:-1,d:'Highest GPU memory use reported during the run.'}};
 Object.entries({global_score:'G',latency_score:'L',throughput_score:'T',energy_score:'E',tok_s:'TPS',req_s:'RPS',ttft_ms:'TTFT',itl_ms:'ITL',tpot_ms:'TPOT',power_w:'P',j_per_tok:'J',j_per_tok_all:'Jall'}).forEach(([k,s])=>METRICS[k].s=s);
-const SYSCOL={'Adastra MI250':'#D55E00','Adastra MI300':'#E69F00','LUMI-G':'#CC79A7','Jean Zay H100':'#0072B2','Leonardo Booster':'#56B4E9','MareNostrum 5':'#009E73'};
+// One colour per system, assigned alphabetically from a colour-blind-safe palette;
+// synthetic clusters get a pale tint of their colour so generated data stands out.
+const SYSCOL=(()=>{const sys=[...new Set([...P.data.system_label,...(P.training&&P.training.data?P.training.data.system_label:[])])].filter(v=>v!=null).sort((a,b)=>a.localeCompare(b));
+ const BASE=['#E69F00','#56B4E9','#009E73','#CC79A7','#F0E442','#0072B2','#D55E00','#7570B3','#E7298A','#A6761D'];
+ const pale=h=>'#'+h.slice(1).match(/../g).map(x=>{const c=parseInt(x,16);return Math.round(c+(255-c)*0.62).toString(16).padStart(2,'0')}).join('');
+ return Object.fromEntries(sys.map((v,i)=>[v,/synthetic/i.test(v)?pale(BASE[i%BASE.length]):BASE[i%BASE.length]]));})();
 const PAL=['#4C78A8','#F58518','#54A24B','#B279A2','#E45756','#72B7B2','#EECA3B','#9D755D','#BAB0AC'];
 const SYM=['circle','diamond','square','cross','triangle-up'];
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -419,7 +424,7 @@ const hrowsPicker=(v,cols)=>`<fieldset class="mrows"><legend>Rows</legend>${HR.m
 function ctlUI(){const T=TABS[S.tab],v=S.ctl[S.tab];
   $('#ctl').innerHTML=T.c.filter(([k,l,o,w])=>!w||w(v)).map(([k,l,o])=>k==='cluster'?iClusterSelect():k==='rows'&&S.tab==='heat'?hrowsPicker(v.rows,v.cols):o?`<label>${l}<select data-k="${k}">${optHTML(o,v[k])}</select></label>`:`<label class="chk"><input type="checkbox" data-k="${k}"${v[k]?' checked':''}> ${l}</label>`).join('');
   $('#info').hidden=S.tab==='data'}
-function draw(){const d=filtered();syncUI(d);
+function draw(){saveState();const d=filtered();syncUI(d);
   const isT=S.tab==='data';nbShow('inf',isT);$('#plot').style.height='';
   $('#empty').hidden=d.length>0;$('#plot').hidden=isT||!d.length;$('#table').hidden=!isT||!d.length;
   if(!d.length){$('#note').hidden=true;$('#info').hidden=true;return}
@@ -515,7 +520,7 @@ const TALL=Object.fromEntries(Object.keys(TDIMS).map(k=>[k,uniq(trows,k)]));
 const TMK=Object.keys(METRICS).filter(k=>METRICS[k].dom==='train'&&trows.some(r=>r[k]!=null));
 const TPRESETS=P.trainCfg.presets&&P.trainCfg.presets.length?P.trainCfg.presets:[{name:'Default',filters:P.trainCfg.filters||{}}];
 let TDEF={...TPRESETS[0].filters};
-const tColor=(d,v)=>d==='system_label'?(SYSCOL[String(v).replace(/ \(synthetic\)$/,'')]||'#777'):PAL[TALL[d].indexOf(v)%PAL.length];
+const tColor=(d,v)=>d==='system_label'?(SYSCOL[v]||'#777'):PAL[TALL[d].indexOf(v)%PAL.length];
 const pick=k=>TMK.includes(k)?k:TMK[0];
 const tMetO=TMK.map(k=>[k,`${METRICS[k].l} (${METRICS[k].u})`,METRICS[k].g]);
 const tBbO=TMK.map(k=>[k,`${METRICS[k].l} (${win(k)} wins)`,METRICS[k].g]);
@@ -527,7 +532,7 @@ const idealOK=v=>['gpus','nodes'].includes(v.x)&&v.metric==='tr_tok_s';
 const THR=[['model','Model'],['framework','Framework'],['parallel_config','Parallelism'],['gpus','GPUs'],['nodes','Nodes'],['batch_size','Batch'],['accum','Accumulation'],['dataset','Dataset'],['system_label','Cluster']];
 const TTABS={
  compare:{t:'Compare',c:[['metric','Metric',tMetO],['x','Group by',tOpt([...tCat,'gpus','nodes','batch_size','accum'])],['color','Color by',tOpt([...tCat,'gpus','batch_size'])],['sort','Sort bars',[['name','Alphabetical'],['best','Best value first']]],['agg','Show',aggO],['bb','Best run by',tSw,isBest]],d:{metric:pick('tr_tflops'),x:'framework',color:'system_label',sort:'name',agg:'best',bb:'self'}},
- scale:{t:'Scaling',c:[['metric','Metric',tMetO],['x','Scale across',tOpt(['gpus','nodes','batch_size','accum'])],['by','One line per',tOpt(tCat)],['agg','Show',aggO],['bb','Best run by',tSw,isBest],['log','Log scale'],['ideal','Ideal linear scaling',null,idealOK]],d:{metric:pick('tr_tok_s'),x:'gpus',by:'cluster_framework',agg:'best',bb:'self',log:false,ideal:true}},
+ scale:{t:'Scaling',c:[['metric','Metric',tMetO],['x','Scale across',tOpt(['gpus','nodes','batch_size','accum'])],['by','One line per',tOpt(tCat)],['agg','Show',aggO],['bb','Best run by',tSw,isBest],['rel','As % of first point'],['log','Log scale'],['ideal','Ideal linear scaling',null,idealOK]],d:{metric:pick('tr_tok_s'),x:'gpus',by:'cluster_framework',agg:'best',bb:'self',rel:false,log:false,ideal:true}},
  dist:{t:'Distribution',c:[['metric','Metric',tMetO],['x','Group by',tOpt(tCat)],['color','Color by',tOpt(tCat)],['log','Log scale']],d:{metric:pick('tr_mfu'),x:'framework',color:'system_label',log:false}},
  trade:{t:'Trade-offs',c:[['x','X axis',tMetO],['y','Y axis',tMetO],['color','Color by',tOpt(tCat)],['logx','Log X'],['logy','Log Y']],d:{x:pick('tr_util'),y:pick('tr_mfu'),color:'system_label',logx:false,logy:false}},
  map:{t:'Heatmap',c:[['metric','Metric',tMetO],['cluster','Cluster',[]],['cols','Columns',tOpt(['gpus','nodes','system_label','framework','family','parallelism','parallel_config','batch_size','accum','model','dataset'])],['rows','Rows'],['agg','Show',aggO],['bb','Best run by',tSw,isBest],['ratio','Ratio of two columns']],d:{metric:pick('tr_tflops'),cols:'gpus',rows:['model','framework','parallel_config','gpus'],agg:'best',bb:'self',ratio:false}},
@@ -576,16 +581,16 @@ function tScale(d){const c=TS.ctl.scale,M=METRICS[c.metric],xs=uniq(d,c.x),ls=un
   ls.forEach(lv=>{const g=d.filter(r=>r[c.by]===lv),col=tColor(c.by,lv);
     const pts=xs.map(xv=>{const s=g.filter(r=>r[c.x]===xv);return[aggRuns(s,c.metric,c.agg,c.bb),s.length]});
     const i0=pts.findIndex(p=>p[0]!=null),multi=pts.filter(p=>p[0]!=null).length>1;
-    const x0=i0>=0?Number(xs[i0]):1,y0=i0>=0?pts[i0][0]:1;
-    tr.push({type:'scatter',mode:'lines+markers',name:String(lv),legendgroup:String(lv),x:xs.map(String),y:pts.map(p=>p[0]),connectgaps:true,line:{color:col,width:2.5},marker:{size:8},
+    const x0=i0>=0?Number(xs[i0]):1,y0=i0>=0?pts[i0][0]:1,rel=c.rel&&i0>=0&&y0;
+    tr.push({type:'scatter',mode:'lines+markers',name:String(lv),legendgroup:String(lv),x:xs.map(String),y:rel?pts.map(p=>p[0]!=null?100*p[0]/y0:null):pts.map(p=>p[0]),connectgaps:true,line:{color:col,width:2.5},marker:{size:8},
       customdata:pts.map(p=>[fmt(p[0]),p[1]]),
-      hovertemplate:`<b>${esc(lv)}</b><br>${TDIMS[c.x]}: %{x}<br>%{customdata[0]} ${M.u}<br>from %{customdata[1]} runs<extra></extra>`});
-    if(ideal&&i0>=0&&multi)tr.push({type:'scatter',mode:'lines',name:`${lv} (ideal)`,legendgroup:String(lv),showlegend:false,x:xs.map(String),y:xs.map(x=>Number(x)>=x0?y0*Number(x)/x0:null),line:{color:col,width:1.5,dash:'dot'},hoverinfo:'skip'})});
+      hovertemplate:`<b>${esc(lv)}</b><br>${TDIMS[c.x]}: %{x}<br>${rel?`%{y:.4g}% of first point<br>%{customdata[0]} ${M.u} raw<br>`:`%{customdata[0]} ${M.u}<br>`}from %{customdata[1]} runs<extra></extra>`});
+    if(ideal&&i0>=0&&multi)tr.push({type:'scatter',mode:'lines',name:`${lv} (ideal)`,legendgroup:String(lv),showlegend:false,x:xs.map(String),y:xs.map(x=>Number(x)>=x0?(rel?100*Number(x)/x0:y0*Number(x)/x0):null),line:{color:col,width:1.5,dash:'dot'},hoverinfo:'skip'})});
   const ex=[];if(xs.length<2)ex.push(`Only one value of ${tdn(c.x)} matches the filters, so no lines can be drawn. Add more values in that filter.`);
   if(autoM2())ex.unshift(`Scaling starts with ${tAuto} because lines that mix models are not comparable. Change it in the Model filter.`);
   tNote(d,[c.by,c.x],ex.join(' '));
-  info(how(c.agg,c.bb,c.metric,'point',andJ([tdn(c.x),tdn(c.by)]))+(ideal?` Dotted lines show ideal linear scaling from each line's first point.`:''),[{k:c.metric,role:'Plotted metric'},...tBest(c)],'#t-info');
-  Plotly.newPlot('t-plot',tr,{...base(),xaxis:ax({type:'category',categoryorder:'array',categoryarray:xs.map(String),title:{text:TDIMS[c.x]}}),yaxis:ax({type:c.log?'log':'linear',title:{text:ytitle(c.agg,c.bb,c.metric)}})},cfg)}
+  info(how(c.agg,c.bb,c.metric,'point',andJ([tdn(c.x),tdn(c.by)]))+(c.rel?` Each line shows every point as a percentage of that line's first point (the smallest ${tdn(c.x)}): the first point is 100%, a point at half of it is 50%.`:'')+(ideal?` Dotted lines show ideal linear scaling from each line's first point.`:''),[{k:c.metric,role:'Plotted metric'},...tBest(c)],'#t-info');
+  Plotly.newPlot('t-plot',tr,{...base(),xaxis:ax({type:'category',categoryorder:'array',categoryarray:xs.map(String),title:{text:TDIMS[c.x]}}),yaxis:ax({type:c.log?'log':'linear',title:{text:c.rel?`${M.l} (% of first point)`:ytitle(c.agg,c.bb,c.metric)}})},cfg)}
 const autoM2=()=>tAuto&&!TS.touched.has('model');
 
 const tHex=h=>h.length===7?h:'#777777';
@@ -831,7 +836,7 @@ const clusterSelect=()=>{const v=clusterVal();return `<label>Cluster<select data
 function tCtlUI(){const T=TTABS[TS.tab],v=TS.ctl[TS.tab];
   $('#t-ctl').innerHTML=T.c.filter(([k,l,o,w])=>!w||w(v)).map(([k,l,o])=>k==='cluster'?clusterSelect():k==='rows'&&TS.tab==='map'?rowsPicker(v.rows,v.cols):o?`<label>${l}<select data-tk="${k}">${optHTML(o,v[k])}</select></label>`:`<label class="chk"><input type="checkbox" data-tk="${k}"${v[k]?' checked':''}> ${l}</label>`).join('');
   $('#t-info').hidden=TS.tab==='data'}
-function tDraw(){
+function tDraw(){saveState();
   if(!TX)return;
   const d=tFiltered();tSync(d);const isT=TS.tab==='data';nbShow('tr',isT);
   $('#t-plot').style.height='';
@@ -846,11 +851,65 @@ function tInit(){
     $('#t-empty').innerHTML=e?`<p>The training data could not be loaded: ${esc(e)}</p>`:'<p>No training results yet.</p><p>Add the training summary CSV files to <code>analytics/data/training/</code> and rebuild the dashboard with <code>python build_dashboard.py</code>.</p>';
     $('#t-empty').hidden=false;$('#t-plot').hidden=true;return}
   tApply();tBuild();tCtlUI()}
-function setView(v){const tr=v==='tr';$('#inf').hidden=tr;$('#tr').hidden=!tr;
-  document.querySelectorAll('#views button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.view===v));
-  try{history.replaceState(null,'',tr?'#training':location.pathname+location.search)}catch(e){}
+let curView='inf';
+function setView(v){curView=v==='tr'?'tr':'inf';const tr=curView==='tr';$('#inf').hidden=tr;$('#tr').hidden=!tr;
+  document.querySelectorAll('#views button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.view===curView));
   tr?tDraw():draw()}
-const startView=()=>{try{return location.hash==='#training'?'tr':'inf'}catch(e){return'inf'}};
+/* Keep the selected view, tabs, filters and chart settings in the URL hash, so a refresh
+   (or a shared link) lands on the same dashboard. saveState() writes the hash on every
+   redraw; restoreState() reads it back on load and drops values that no longer exist in
+   the data. The legacy '#training' hash still selects the Training view. */
+const stHash=()=>{try{const h=location.hash;return h.startsWith('#s=')?JSON.parse(decodeURIComponent(h.slice(3))):null}catch(e){return null}};
+const selOut=s=>{const o={};Object.entries(s).forEach(([k,v])=>{if(v.size)o[k]=[...v]});return o};
+const ctlOut=(defs,ctl)=>{const o={};Object.entries(ctl).forEach(([t,c])=>{const d=defs[t].d,g={};
+  Object.entries(c).forEach(([k,v])=>{if(JSON.stringify(d[k])!==JSON.stringify(v))g[k]=v});
+  if(Object.keys(g).length)o[t]=g});return o};
+const infState=()=>({tab:S.tab,sel:selOut(S.sel),failed:S.failed,show:S.show,sort:S.sort,ctl:ctlOut(TABS,S.ctl),touched:[...S.touched],autoM});
+const trState=()=>({tab:TS.tab,sel:selOut(TS.sel),failed:TS.failed,show:TS.show,sort:TS.sort,ctl:ctlOut(TTABS,TS.ctl),touched:[...TS.touched],preset:TS.preset,tdef:TDEF,autoM:tAuto});
+const saveState=()=>{try{
+  const h='#s='+encodeURIComponent(JSON.stringify({v:1,view:curView,inf:infState(),tr:TX?trState():null}));
+  if(location.hash===h)return;
+  try{history.replaceState(null,'',h)}catch(e){location.replace(h)}
+}catch(e){}};
+const restoreSel=(store,sel,all)=>{Object.values(store).forEach(s=>s.clear());
+  const A={};Object.keys(store).forEach(k=>{A[k]=new Set((all[k]||[]).map(String))});
+  Object.entries(sel||{}).forEach(([k,vals])=>{const s=store[k];if(!s||!Array.isArray(vals)||!A[k])return;
+    vals.forEach(x=>{x=String(x);if(A[k].has(x))s.add(x)})})};
+const restoreCtl=(defs,saved,store,rowsList)=>{Object.entries(saved||{}).forEach(([t,o])=>{const def=defs[t];
+  if(!def||!o||typeof o!=='object')return;
+  def.c.forEach(([k,,opts])=>{if(k==='cluster'||!(k in o))return;let v=o[k];const dv=def.d[k];
+    if(k==='rows')v=Array.isArray(v)?v.filter(x=>rowsList.includes(x)):[];
+    else if(Array.isArray(opts)&&opts.length){if(!opts.some(op=>op[0]===v))v=dv}
+    else if(typeof dv==='boolean')v=!!v;else v=dv;
+    store[t][k]=v})})};
+function restoreState(){
+  const st=stHash();if(!st||st.v!==1)return;
+  if(st.inf){const si=st.inf;
+    restoreSel(S.sel,si.sel,ALL);
+    (Array.isArray(si.touched)?si.touched:[]).forEach(k=>{if(S.sel[k])S.touched.add(k)});
+    if(typeof si.failed==='boolean')S.failed=si.failed;
+    if(Number.isInteger(si.show)&&si.show>0)S.show=si.show;
+    if(Array.isArray(si.sort)&&TC.some(c=>c[0]===si.sort[0])&&(si.sort[1]===1||si.sort[1]===-1))S.sort=[si.sort[0],si.sort[1]];
+    restoreCtl(TABS,si.ctl,S.ctl,HR.map(h=>h[0]));
+    if(TABS[si.tab])S.tab=si.tab;
+    autoM=ALL.model.includes(si.autoM)?si.autoM:null}
+  if(!TX||!st.tr)return;
+  const stt=st.tr;
+  const okP=Number.isInteger(stt.preset)&&stt.preset>=0&&stt.preset<TPRESETS.length;
+  tApply(okP?stt.preset:0);
+  TS.preset=stt.preset===-1?-1:okP?stt.preset:0;
+  if(stt.tdef&&typeof stt.tdef==='object')TDEF=Object.fromEntries(Object.entries(stt.tdef).filter(([k])=>TDIMS[k]).map(([k,v])=>[k,Array.isArray(v)?v:[]]));
+  restoreSel(TS.sel,stt.sel,TALL);
+  (Array.isArray(stt.touched)?stt.touched:[]).forEach(k=>{if(TS.sel[k])TS.touched.add(k)});
+  if(typeof stt.failed==='boolean')TS.failed=stt.failed;
+  if(Number.isInteger(stt.show)&&stt.show>0)TS.show=stt.show;
+  if(Array.isArray(stt.sort)&&TTC.some(c=>c[0]===stt.sort[0])&&(stt.sort[1]===1||stt.sort[1]===-1))TS.sort=[stt.sort[0],stt.sort[1]];
+  restoreCtl(TTABS,stt.ctl,TS.ctl,THR.map(h=>h[0]));
+  if(TTABS[stt.tab])TS.tab=stt.tab;
+  tAuto=TALL.model.includes(stt.autoM)?stt.autoM:null}
+const startView=()=>{try{const st=stHash();
+  if(st&&st.v===1&&st.view==='tr')return'tr';
+  return location.hash==='#training'?'tr':'inf'}catch(e){return'inf'}};
 
 document.addEventListener('change',e=>{const t=e.target;
   if(t.dataset.td){const s=TS.sel[t.dataset.td];t.checked?s.add(t.dataset.tv):s.delete(t.dataset.tv);TS.touched.add(t.dataset.td);tDraw()}
@@ -892,6 +951,7 @@ new MutationObserver(redraw).observe(document.documentElement,{attributes:true,a
 applyDefaults();$('#fav').href=$('.logo').src;
 buildUI();ctlUI();
 tInit();
+restoreState();ctlUI();if(TX)tCtlUI();
 setView(startView());
 </script>
 </body>

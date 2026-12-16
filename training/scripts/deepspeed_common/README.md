@@ -16,7 +16,7 @@ deepspeed_common/
 │   ├── zero3.json               # ZeRO-3 configuration
 ├── run-deepspeed.sh             # Pure DeepSpeed launcher
 ├── run-deepspeed-accelerate.sh  # DeepSpeed + Accelerate launcher
-├── finetune-deepspeed-pure.py   # Pure DeepSpeed training entry point
+├── finetune-deepspeed.py   # Pure DeepSpeed training entry point
 ├── finetune-deepspeed-accelerate.py  # DeepSpeed + Accelerate training entry point
 ├── gpu_monitor.py               # GPU metrics collection
 ├── metrics.py                   # Custom metrics callback
@@ -82,7 +82,7 @@ HuggingFace Accelerate configuration that delegates training to DeepSpeed. Conta
 
 ## Training Entry Points
 
-### `finetune-deepspeed-pure.py`
+### `finetune-deepspeed.py`
 
 Pure DeepSpeed training script with a custom training loop. Uses DeepSpeed's native API for model initialization and training.
 
@@ -181,7 +181,7 @@ SLURM job submission
         → training_activate_runtime_environment
         → Generate hostfile from SLURM nodes
         → Update DeepSpeed config (hpZ partition size)
-        → deepspeed finetune-deepspeed-pure.py
+        → deepspeed finetune-deepspeed.py
             → deepspeed.initialize(model, optimizer, scheduler)
             → Custom training loop
                 → MFU calculation per step

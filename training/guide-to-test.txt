@@ -23,11 +23,8 @@ All commands run from the training/ directory.
 --------------------------------------------------------------------------------
 2. DOWNLOAD DATASETS
 --------------------------------------------------------------------------------
-    bash install/download-datasets.sh         # alpaca + squad_v2 into datasets/
+    bash install/download-datasets.sh         # alpaca + squad_v2 + tulu-3-sft-mixture into datasets/
 
-Note: tulu-3-sft-mixture (needed by the megatron-nemo-2509 test profile) is NOT
-downloaded by the script. Place it in datasets/tulu-3-sft-mixture or set
-DATASET_TULU3_PATH in .env.
 
 --------------------------------------------------------------------------------
 3. CONFIGURE .env

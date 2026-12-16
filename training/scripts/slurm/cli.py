@@ -355,7 +355,7 @@ def run(
     cfgs_valid: list[BenchmarkConfig] = []
     cfgs_paths: list[str] = []
     # (runs_dir, configs, config paths) to submit
-    groups: list[tuple[str, list, list]] = []
+    groups: list[tuple[str, list, list, list]] = []
 
     if isinstance(yamls, tuple) and len(yamls) == 1:
         yamls: list[str] = [y.strip() for y in yamls[0].split("--yaml") if y != ""]
@@ -635,6 +635,12 @@ def run(
             )
 
         if dry_run:
+            total_cfgs = sum(len(paths) for _, _, paths, _ in groups)
+            click.echo(
+                f"\n{u.ARROW_SUB_ITEM}{u.CYAN} Dry run complete: produced "
+                f"{u.BLUE}{total_cfgs}{u.CYAN} config YAML(s) across "
+                f"{u.BLUE}{len(groups)}{u.CYAN} profile(s).{u.RESET}"
+            )
             return
 
     if len(groups) > 1:
@@ -687,7 +693,43 @@ def run(
         )
 
 
-@cli.command()
+class _ResultsGroup(click.Group):
+    """``results`` group: legacy flat form + the ``merge`` subcommand only.
+
+    ``results --jobids ...`` keeps its original meaning (collect summaries
+    into a CSV). It is routed to the internal ``jobs`` command, which is
+    hidden from the command list, so ``merge`` is the only listed
+    subcommand.
+    """
+
+    _legacy = "jobs"
+
+    def list_commands(self, ctx):
+        return [c for c in super().list_commands(ctx) if c != self._legacy]
+
+    def parse_args(self, ctx, args):
+        if not args:
+            args = [self._legacy]
+        elif args[0] not in self.commands and args[0] not in ("-h", "--help"):
+            args = [self._legacy, *args]
+        return super().parse_args(ctx, args)
+
+
+@cli.group(cls=_ResultsGroup)
+def results():
+    """Collect training results per jobids, or merge collected results CSVs.
+
+      results --jobids ID1,ID2 [--output FILE] [--root DIR]
+
+    Subcommands:
+
+      merge  merge an update results CSV into a base results CSV, writing a
+             new file (concat, or replace similar experiment runs)."""
+
+
+# Internal command implementing the legacy `results --jobids ...` form;
+# hidden from `results --help` (see _ResultsGroup.list_commands).
+@results.command(name="jobs")
 @click.option(
     "--jobids",
     type=str,
@@ -711,7 +753,7 @@ def run(
     help="Root directory containing machine/date/job results (default: script default).",
 )
 @click.argument("extra_jobids", nargs=-1)
-def results(jobids, output, root, extra_jobids):
+def results_jobs(jobids, output, root, extra_jobids):
     """Generate benchmark results per jobids (comma or space separated)."""
     raw = ",".join([jobids, *extra_jobids]).replace(" ", ",")
     ids = [j for j in raw.split(",") if j]
@@ -727,6 +769,102 @@ def results(jobids, output, root, extra_jobids):
     proc = s.run(cmd, cwd=training_dir)
     if proc.returncode != 0:
         sys.exit(proc.returncode)
+
+
+@results.command(name="merge")
+@click.option(
+    "--output",
+    "-o",
+    type=str,
+    required=True,
+    help="Output CSV file to write the merged results into.",
+)
+@click.option(
+    "--mode",
+    type=click.Choice(["replace", "concat"]),
+    default="replace",
+    show_default=True,
+    help=(
+        "How the update file is applied to the base file. 'replace': experiments present in "
+        "both files (same model, framework, dataset, parallelism, model parameters and other "
+        "run-defining configuration) conflict, and the conflicting run with the highest "
+        "'Training Throughput (tokens/sec)' is kept (ties: the update file wins); update-only "
+        "experiments are appended. 'concat': the base file is kept untouched and only update "
+        "rows whose experiment is not already in the base are appended — no overwrite."
+    ),
+)
+@click.option(
+    "--force",
+    is_flag=True,
+    help="Overwrite the output file if it already exists.",
+)
+@click.argument(
+    "base",
+    type=click.Path(exists=True, dir_okay=False),
+)
+@click.argument(
+    "update",
+    type=click.Path(exists=True, dir_okay=False),
+)
+def results_merge(output, mode, force, base, update):
+    """Merge an update results CSV into a base results CSV, writing a new file."""
+    # `analytics` is a package of the training dir (same import root the
+    # `jobs` subcommand uses for analytics.generateSummaryTable_jobs).
+    training_dir = str(Path(__file__).resolve().parents[2])
+    if training_dir not in sys.path:
+        sys.path.insert(0, training_dir)
+    from analytics.merge_results import (
+        THROUGHPUT_COLUMN,
+        MergeError,
+        merge_results_csvs,
+    )
+
+    try:
+        summary = merge_results_csvs(base, update, output, mode=mode, force=force)
+    except MergeError as e:
+        click.echo(f"\t{u.FAILURE_HEAVY} {u.RED}{e}{u.RESET}")
+        sys.exit(1)
+
+    base_path, base_rows, base_ids = summary["base"]
+    upd_path, upd_rows, upd_ids = summary["update"]
+    click.echo(
+        f"\n{u.ARROW_SUB_ITEM}{u.CYAN} Merging update into base, mode "
+        f"{u.YELLOW}'{summary['mode']}'{u.RESET}"
+    )
+    click.echo(
+        f"\t{u.POINT_BULLET}{u.YELLOW} base:   {base_path} "
+        f"{u.CYAN}({u.BLUE}{base_rows}{u.CYAN} rows, {u.BLUE}{base_ids}{u.CYAN} experiments){u.RESET}"
+    )
+    click.echo(
+        f"\t{u.POINT_BULLET}{u.YELLOW} update: {upd_path} "
+        f"{u.CYAN}({u.BLUE}{upd_rows}{u.CYAN} rows, {u.BLUE}{upd_ids}{u.CYAN} experiments){u.RESET}"
+    )
+    if summary["missing_identity_columns"]:
+        click.echo(
+            f"\t{u.SKIPPED}{u.MAGENTA} Identity column(s) missing from the inputs, "
+            f"treated as empty: {summary['missing_identity_columns']}{u.RESET}"
+        )
+    if summary["mode"] == "replace":
+        click.echo(
+            f"\t{u.POINT_BULLET} Collisions: {u.BLUE}{summary['collisions']}{u.CYAN} "
+            f"(update wins: {u.BLUE}{summary['update_wins']}{u.CYAN}, "
+            f"base wins: {u.BLUE}{summary['base_wins']}{u.CYAN}) resolved by highest "
+            f"'{THROUGHPUT_COLUMN}' (ties: update wins){u.RESET}"
+        )
+        click.echo(
+            f"\t{u.POINT_BULLET} Appended from update (new experiments): "
+            f"{u.BLUE}{summary['appended']}{u.RESET}"
+        )
+    else:
+        click.echo(
+            f"\t{u.POINT_BULLET} Appended from update (new experiments): "
+            f"{u.BLUE}{summary['appended']}{u.CYAN}, skipped (already in base): "
+            f"{u.BLUE}{summary['skipped']}{u.CYAN} — no overwrite{u.RESET}"
+        )
+    click.echo(
+        f"\t{u.SUCCESS_HEAVY} {u.GREEN}Merged results written to: "
+        f"'{summary['output']}' ({summary['kept_rows']} rows){u.RESET}"
+    )
 
 
 @cli.command()
