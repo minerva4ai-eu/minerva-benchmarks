@@ -52,6 +52,7 @@ DISPLAY_COLUMNS = [
     "Precision Type",
     "Batch Size",
     "Accumulation Gradients",
+    "Global Batch Size",
     "Max Length",
     "Number of Trainable Parameters",
     "Learning Rate",
@@ -306,6 +307,53 @@ def check_step_error(job_dir, step_dir):
     return ""
 
 
+def _as_number(value):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return int(number) if number == int(number) else number
+
+
+def _global_batch_size(row, config_values):
+    """Global batch size: samples consumed per optimizer step.
+
+    Prefers the value the composed YAML declares under
+    ``model.training.global_batch_size``: that is the authoritative number
+    (Megatron re-derives its gradient accumulation from it at runtime, so it
+    equals samples-per-step for every framework). When the config is missing
+    or does not carry it, fall back to micro-batch x accumulation x
+    data-parallel size: the whole world is data-parallel for DDP/FSDP/ZeRO
+    (HSDP shard groups do not change it: every replica contributes to the
+    same optimizer step), while Megatron's world also spans TP/PP ranks that
+    process the same samples, so its factor is the run's DP size. Last
+    resort: the configured nodes x gpus-per-node.
+    """
+    declared = _as_number(config_values.get("model.training.global_batch_size"))
+    if declared:
+        return declared
+
+    batch = _as_number(row.get("Batch Size"))
+    accum = _as_number(row.get("Accumulation Gradients"))
+    if not batch or not accum:
+        return ""
+
+    if str(row.get("Framework", "")).startswith("megatron"):
+        factor = _as_number(row.get("Data Parallel (DP)"))
+    else:
+        factor = _as_number(row.get("Total GPUs used"))
+    if factor is None:
+        nodes = _as_number(row.get("Number of Nodes"))
+        gpus_per_node = _as_number(row.get("GPUs per Node"))
+        if nodes and gpus_per_node:
+            factor = nodes * gpus_per_node
+    if factor is None:
+        return ""
+
+    value = batch * accum * factor
+    return int(value) if value == int(value) else value
+
+
 def build_row(
     job_dir,
     step_dir,
@@ -382,6 +430,8 @@ def build_row(
     )
     if error_message:
         row["Comment"] = error_message
+
+    row["Global Batch Size"] = _global_batch_size(row, config_values)
     return row
 
 
