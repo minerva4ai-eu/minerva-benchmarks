@@ -89,7 +89,7 @@ scripts/
 ├── deepspeed_common/                # Microsoft DeepSpeed
 │   ├── run-deepspeed.sh             # DeepSpeed launcher (ZeRO stages)
 │   ├── run-deepspeed-accelerate.sh  # DeepSpeed via Accelerate launcher
-│   ├── finetune-deepspeed-pure.py   # DeepSpeed training entry point
+│   ├── finetune-deepspeed.py   # DeepSpeed training entry point
 │   ├── finetune-deepspeed-accelerate.py  # DeepSpeed+Accelerate entry point
 │   └── configs/                     # DeepSpeed JSON configuration files
 │
@@ -289,7 +289,7 @@ PyTorch's native distributed training package provides lower-level control over 
 
 | Script | Description |
 |--------|-------------|
-| `finetune-deepspeed-pure.py` | Pure DeepSpeed training (programmatic config) |
+| `finetune-deepspeed.py` | Pure DeepSpeed training (programmatic config) |
 | `finetune-deepspeed-accelerate.py` | DeepSpeed training via Accelerate |
 
 **DeepSpeed-specific features:**

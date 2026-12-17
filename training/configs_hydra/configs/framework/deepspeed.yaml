@@ -15,7 +15,7 @@ parallelism:
 
 scripts:
   run: scripts/deepspeed_common/run-deepspeed.sh
-  finetune: scripts/deepspeed_common/finetune-deepspeed-pure.py
+  finetune: scripts/deepspeed_common/finetune-deepspeed.py
 
 datasets_allowed:
   - alpaca

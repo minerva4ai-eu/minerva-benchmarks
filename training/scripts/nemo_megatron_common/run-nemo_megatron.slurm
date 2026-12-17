@@ -82,6 +82,6 @@ done
 kill -SIGTERM "$monitor_pid"
 wait "$monitor_pid"
 
-echo "Deepspeed Job Completed."
+echo "Megatron Job Completed."
 exit "$exit_code"
 

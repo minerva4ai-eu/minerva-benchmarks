@@ -194,38 +194,69 @@ BYTES_PER_PARAM = {
     "fp16_fp8": 2,
     "fp8": 1,
 }
+# Adam-moment bytes per parameter (exp_avg + exp_avg_sq). Mixed-precision
+# training additionally keeps an fp32 master copy of every parameter — see
+# optimizer_bytes_per_param().
 OPTIMIZER_BYTES = {"adamw": 8, "adam": 8, "sgd": 0, "adafactor": 4}
 MAX_GPUS_SCALE = 256
-PARALLELISM_DIVISOR = {
-    "none": lambda n: 1,
-    "ddp": lambda n: 1,
-    "fsdp": lambda n: n,
-    # Single gpu
-    # M = P×4 (params) + P×4 (grads) + P×8 (Adam states) + activations
-    #     = P×16 + activations
+
+
+def optimizer_bytes_per_param(optimizer: str, precision: str) -> int:
+    """Total optimizer-state bytes per parameter for `precision` training.
+
+    Megatron's distributed optimizer keeps, per parameter, an fp32 master
+    copy plus the two Adam moments. The master copy is allocated whenever
+    `use_precision_aware_optimizer` is off — the default, and what the
+    benchmark scripts use — verified in
+    megatron/core/optimizer/distrib_optimizer.py ("Generate main param":
+    `shard_main_param = shard_model_param.clone().float()`; only the
+    precision-aware branch skips it). Pure fp32 training reuses the params
+    as master weights, so only the moments are stored.
+    """
+    master = 0 if precision == "fp32" else 4
+    return OPTIMIZER_BYTES.get(optimizer, 8) + master
+
+
+# Per-component memory divisors for the single-axis (DDP/FSDP/ZeRO) schemes:
+# each entry maps a sharding size n to (params_divisor, gradients_divisor,
+# optimizer_divisor).
+# NOTE: activations are NOT divided by n — every rank runs the full
+# micro-batch forward/backward and holds its own activation buffers, so
+# activation memory is independent of the sharding size. (The legacy
+# PARALLELISM_DIVISOR lumped activations into M_total and divided everything,
+# which under-estimated memory at large batch sizes / long sequences.)
+STATE_DIVISORS = {
+    # M = params + gradients + optimizer states + activations;
+    # optimizer_bytes_per_param totals 16 B/param in both fp32 (4+4+8)
+    # and mixed precision (2+2+12).
+    "none": lambda n: (1, 1, 1),
+    "ddp": lambda n: (1, 1, 1),
     # Zero 1 shards only optimizer states
-    # M = P×4 (params, replicated)
-    #    + P×4 (grads, replicated)
-    #    + P×8/n (optimizer, sharded)
-    #    + activations
-    #    = P×8 + P×8/n + activations
-    # divisor = M_single / M_per_gpu
-    #    = (P×16 + act) / (P×8 + P×8/n + act)
-    #    ≈ 16 / (8 + 8/n)           [for large P]
-    #    = 2n / (n + 1)
-    # Zero 2 only shards gradients and optimizer states
-    # M = P×4 (params, replicated)
-    #    + P×4/n (grads, sharded)
-    #    + P×8/n (optimizer, sharded)
-    #    + activations
-    #    = P×4 + P×12/n + activations
-    # divisor = (P×16 + act) / (P×4 + P×12/n + act)
-    #    ≈ 16 / (4 + 12/n)          [for large P]
-    #    = 4n / (n + 3)
-    "zero1": lambda n: 2 * n / (n + 1),
-    "zero2": lambda n: 4 * n / (n + 3),
-    "zero3": lambda n: n,
+    "zero1": lambda n: (1, 1, n),
+    # Zero 2 shards gradients and optimizer states
+    "zero2": lambda n: (1, n, n),
+    # Zero 3 / FSDP shard params, gradients and optimizer states
+    "zero3": lambda n: (n, n, n),
+    "fsdp": lambda n: (n, n, n),
 }
+
+
+def state_memory_per_gpu(
+    parallelism: str,
+    n: int,
+    m_params: float,
+    m_gradients: float,
+    m_optimizer: float,
+    m_activations: float,
+) -> float:
+    """Per-GPU model-state memory when `n` GPUs cooperate under `parallelism`."""
+    d_params, d_grads, d_opt = STATE_DIVISORS.get(parallelism, lambda n: (1, 1, 1))(n)
+    return (
+        m_params / d_params
+        + m_gradients / d_grads
+        + m_optimizer / d_opt
+        + m_activations
+    )
 
 
 def _cfg_get(node, key, default=None):
@@ -327,6 +358,10 @@ class MinNodesMemoryRule(ConstraintRule):
     # Megatron/NeMo allocates additional buffers for distributed execution,
     # compilation, and temporary collectives beyond the model estimate.
     MEGATRON_SAFETY_MARGIN = 0.70
+    # Fixed per-GPU runtime overhead invisible to the static model: CUDA
+    # context, NCCL communicator/proxy buffers, cuBLAS workspaces, and
+    # allocator reserved-but-uncommitted slack. NVML-measured peaks include
+    PER_GPU_OVERHEAD = 8e9
 
     def check(self, c: DictConfig) -> RuleResult:
 
@@ -377,7 +412,7 @@ class MinNodesMemoryRule(ConstraintRule):
         precision = c.model.training.precision
         optimizer = _cfg_get(c.model.training, "optimizer", "adamw")
         bpp = BYTES_PER_PARAM[precision]
-        opt_bytes = OPTIMIZER_BYTES.get(optimizer, 8)
+        opt_bytes = optimizer_bytes_per_param(optimizer, precision)
         safety_margin = (
             self.MEGATRON_SAFETY_MARGIN
             if c.framework.megatron_parallelism
@@ -401,28 +436,36 @@ class MinNodesMemoryRule(ConstraintRule):
             bool(_cfg_get(c.model.training, "use_distributed_optimizer", True)),
         )
         layers_per_stage = math.ceil(c.model.num_layers / combo["pp"])
-        activations = (
-            self._activation_memory(
-                c,
-                arch_type,
-                c.model.training.batch_size,
-                c.model.training.max_model_length,
-                bpp,
-                num_layers_override=layers_per_stage,
-            )
-            / divisors["activations"]
+        # Activation sharding (TP/SP/CP) is applied inside _activation_memory.
+        # megatron_divisors()["activations"] is deliberately not used here: it
+        # divides by TP even without sequence parallelism, which under-counts
+        # the checkpointed residual stream (replicated across TP ranks when
+        # sp is off).
+        sp_enabled = bool(_cfg_get(c.framework.megatron_parallelism, "sp", False))
+        activations = self._activation_memory(
+            c,
+            arch_type,
+            c.model.training.batch_size,
+            c.model.training.max_model_length,
+            bpp,
+            num_layers_override=layers_per_stage,
+            tp=combo.get("tp", 1),
+            sp=sp_enabled,
+            cp=combo.get("cp", 1),
         )
         per_gpu = (
             m_params / divisors["params"]
             + m_gradients / divisors["gradients"]
             + m_optimizer / divisors["optimizer"]
             + activations
+            + self.PER_GPU_OVERHEAD
         )
         return {
             "params_gb": round(m_params / divisors["params"] / 1e9, 2),
             "gradients_gb": round(m_gradients / divisors["gradients"] / 1e9, 2),
             "optimizer_gb": round(m_optimizer / divisors["optimizer"] / 1e9, 2),
             "activations_gb": round(activations / 1e9, 2),
+            "overhead_gb": round(self.PER_GPU_OVERHEAD / 1e9, 2),
             "per_gpu_gb": round(per_gpu / 1e9, 2),
             "gpu_usable_gb": round(gpu_vram / 1e9, 2),
             "per_gpu": per_gpu,
@@ -443,7 +486,7 @@ class MinNodesMemoryRule(ConstraintRule):
         gpu_vram = c.arch.gpu.vram_gb * 1e9 * self.MEGATRON_SAFETY_MARGIN
 
         bpp = BYTES_PER_PARAM[precision]
-        opt_bytes = OPTIMIZER_BYTES.get(optimizer, 8)
+        opt_bytes = optimizer_bytes_per_param(optimizer, precision)
 
         # ── parameter memory ──────────────────────────────────────────
         # MoE: ALL experts must be in VRAM even though only top-k run
@@ -483,11 +526,12 @@ class MinNodesMemoryRule(ConstraintRule):
             f"c.framework.parallelism is expected to be dict of length 1, instead received: {c.framework.parallelism}"
         )
         parallelism = list(c.framework.parallelism.keys())[0]
-        divisor_fn = PARALLELISM_DIVISOR.get(parallelism, lambda n: 1)
 
         per_gpu = n = -1
         for n in self._gpu_candidates(gpus_per_node):
-            per_gpu = M_total / divisor_fn(n)
+            per_gpu = state_memory_per_gpu(
+                parallelism, n, M_params, M_gradients, M_optimizer, M_activations
+            )
             if per_gpu <= gpu_vram:
                 return n, {
                     "params_gb": round(M_params / 1e9, 2),
@@ -512,6 +556,73 @@ class MinNodesMemoryRule(ConstraintRule):
             "min_gpus": n,
             "arch_type": arch_type,
         }
+
+    def compute_shard_group(
+        self, c: BenchmarkConfig, world_gpus: int
+    ) -> tuple[int, int, dict]:
+        """Decide the sharding group size for one data-parallel copy.
+
+        "Shard to fit, replicate to fill": S is the smallest node-aligned shard
+        group that holds the full model state (per current batch/seq/precision),
+        and the rest of the world runs as data-parallel replicas: R = W / S.
+        Shard groups of size <= gpus_per_node stay on the intra-node fabric.
+
+        An explicit `model.shard_group_size` overrides the automatic sizing
+        (it must divide the world and still fit in memory).
+
+        Returns (shard_group_size, dp_replicas, breakdown).
+        """
+        s_min, breakdown = self._min_gpus_required(c)
+
+        override = _cfg_get(c.model, "shard_group_size", None)
+        if override:
+            if world_gpus % override != 0:
+                raise ValueError(
+                    f"model.shard_group_size={override} does not divide "
+                    f"world_gpus={world_gpus}"
+                )
+            if s_min > 0 and override < s_min:
+                raise ValueError(
+                    f"model.shard_group_size={override} is below the memory "
+                    f"minimum of {s_min} GPUs for this combo; breakdown: {breakdown}"
+                )
+            breakdown = {
+                **breakdown,
+                "shard_group_size": override,
+                "dp_replicas": world_gpus // override,
+                "shard_override": True,
+            }
+            return override, world_gpus // override, breakdown
+
+        if s_min <= 0:
+            # Model cannot fit even at the largest candidate — fall back to
+            # sharding the whole world (the memory rule still rejects the
+            # step if it is infeasible).
+            return world_gpus, 1, breakdown
+
+        shard = next(
+            (s for s in self._shard_candidates(world_gpus) if s >= s_min),
+            world_gpus,
+        )
+        breakdown = {
+            **breakdown,
+            "shard_group_size": shard,
+            "dp_replicas": world_gpus // shard,
+        }
+        return shard, world_gpus // shard, breakdown
+
+    @staticmethod
+    def _shard_candidates(world_gpus: int) -> list[int]:
+        """Power-of-two shard sizes that tile the world.
+
+        Sizes <= gpus_per_node keep the shard group (sub-)intra-node, i.e. on
+        the NVLink fabric; larger sizes span whole nodes."""
+        candidates, n = [], 1
+        while n <= world_gpus:
+            if world_gpus % n == 0:
+                candidates.append(n)
+            n *= 2
+        return candidates
 
     def _min_gpus_required_megatron(
         self,
@@ -570,21 +681,26 @@ class MinNodesMemoryRule(ConstraintRule):
                 layers_per_stage = (
                     math.ceil(num_layers / combo["pp"]) if num_layers else None
                 )
-                M_act_single_gpu_base = self._activation_memory(
+                # sp-aware activation sharding inside _activation_memory (see
+                # _megatron_combo_memory for rationale).
+                M_activations_per_gpu = self._activation_memory(
                     c,
                     arch_type,
                     batch,
                     seq_len,
                     bpp,
                     num_layers_override=layers_per_stage,
+                    tp=combo.get("tp", 1),
+                    sp=bool(combo.get("sp", False)),
+                    cp=combo.get("cp", 1),
                 )
-                M_activations_per_gpu = M_act_single_gpu_base / divisors["activations"]
 
                 per_gpu = (
                     M_params / divisors["params"]
                     + M_gradients / divisors["gradients"]
                     + M_optimizer / divisors["optimizer"]
                     + M_activations_per_gpu
+                    + self.PER_GPU_OVERHEAD
                 )
 
                 if (
@@ -609,6 +725,7 @@ class MinNodesMemoryRule(ConstraintRule):
                 "activations_gb": round(
                     best_for_this_gpu_count["activations"] / 1e9, 2
                 ),
+                "overhead_gb": round(self.PER_GPU_OVERHEAD / 1e9, 2),
                 "total_gb": round(
                     (
                         M_params
@@ -649,10 +766,29 @@ class MinNodesMemoryRule(ConstraintRule):
         }
 
     def _activation_memory(
-        self, c, arch_type, batch, seq_len, bpp, num_layers_override: int | None = None
+        self,
+        c,
+        arch_type,
+        batch,
+        seq_len,
+        bpp,
+        num_layers_override: int | None = None,
+        tp: int = 1,
+        sp: bool = False,
+        cp: int = 1,
     ) -> int:
+        """Per-GPU activation memory for one pipeline stage.
+
+        `tp`/`sp`/`cp` describe the Megatron tiling the activations are
+        computed for; the defaults (1/False/1) leave them unsharded, which
+        is correct for the single-axis schemes (DDP/FSDP/ZeRO) where every
+        rank runs the full micro-batch.
+        """
         m = c.model
         use_grad_checkpointing = m.training.get("gradient_checkpointing", True)
+        attention = str(m.training.get("attention_mechanism", "") or "").lower()
+        # Flash-attention kernels never materialize the s×s QK^T score matrix.
+        flash = "flash" in attention
 
         if not (hasattr(m, "num_layers") and hasattr(m, "hidden_dim")):
             # fallback: empirical ~1 GB per billion active params per batch item
@@ -672,7 +808,7 @@ class MinNodesMemoryRule(ConstraintRule):
         n_kv = m.get("num_kv_heads", n_q)  # = n_q for MHA, < n_q for GQA/MQA
         head_dim = H // n_q
 
-        M_attn_scores = batch * n_q * seq_len * seq_len * bpp  # QK^T matrix
+        M_attn_scores = 0 if flash else batch * n_q * seq_len * seq_len * bpp
         M_kv_cache = batch * n_kv * seq_len * head_dim * 2 * bpp  # K and V buffers
 
         # FFN activations
@@ -686,10 +822,23 @@ class MinNodesMemoryRule(ConstraintRule):
 
         M_per_layer = M_attn_scores + M_kv_cache + M_ffn
 
-        # gradient checkpointing: store ~sqrt(L) layers instead of all L
-        layer_factor = math.ceil(math.sqrt(L)) if use_grad_checkpointing else L
+        # Sharding: CP splits the sequence everywhere; the per-layer interior
+        # tensors (attention heads, FFN intermediate) are TP-split; the
+        # residual stream — and therefore the checkpointed layer inputs — is
+        # TP-split only under sequence parallelism.
+        cp_div = max(cp, 1)
+        interior_div = cp_div * max(tp, 1)
+        residual_div = cp_div * (max(tp, 1) if sp else 1)
 
-        return int(M_per_layer * layer_factor)
+        if use_grad_checkpointing:
+            # Megatron/NeMo full activation checkpointing stores each layer's
+            # input (the residual stream, s×b×H) and recomputes the layer
+            # interior on backward: L stored inputs + one layer's transient.
+            M_stored = L * batch * seq_len * H * bpp / residual_div
+            M_recompute = M_per_layer / interior_div
+            return int(M_stored + M_recompute)
+
+        return int(M_per_layer * L / interior_div)
 
     @staticmethod
     def _gpu_candidates(

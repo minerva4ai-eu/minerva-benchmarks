@@ -52,6 +52,7 @@ DISPLAY_COLUMNS = [
     "Precision Type",
     "Batch Size",
     "Accumulation Gradients",
+    "Global Batch Size",
     "Max Length",
     "Number of Trainable Parameters",
     "Learning Rate",
@@ -149,9 +150,7 @@ NON_AGGREGATED_KEYS = {
     "EP",
 }
 
-SUMMED_KEYS = {
-    "training_throughput_tokens_per_sec_per_gpu",
-}
+SUMMED_KEYS = {}
 
 # Loss metrics are only computed by the ranks holding the last layer when
 # pipeline parallelism is active; the other ranks report 0, so only the
@@ -161,7 +160,7 @@ LOSS_KEYS = {
     "validation_loss",
 }
 
-CONFIG_TO_DISPLAY = {
+YAML_TO_DISPLAY = {
     "model.name": "Model",
     "model.path": "Model Path",
     "model.training.precision": "Precision Type",
@@ -174,6 +173,7 @@ CONFIG_TO_DISPLAY = {
     "dataset.path": "Dataset Path",
     "framework.name": "Framework",
     "framework.parallelism_name": "TypeParallelism",
+    "framework.shard_group_size": "Shard Group Size",
     "slurm.partition": "Partition",
     "slurm.sbatch.nodes": "Number of Nodes",
     "slurm.sbatch.gpus_per_node": "GPUs per Node",
@@ -260,10 +260,13 @@ def aggregate_rank_summaries(summary_paths):
         elif short_key in SUMMED_KEYS:
             combined[key] = sum(values)
         elif short_key in LOSS_KEYS:
+            # PP>1
             losses = [value for value in values if value != 0]
             combined[key] = statistics.mean(losses) if losses else 0.0
         else:
-            combined[key] = statistics.mean(values)
+            # Calculate only if not None
+            valid_values = [value for value in values if value]
+            combined[key] = statistics.mean(valid_values) if valid_values else 0.0
     return combined
 
 
@@ -304,6 +307,53 @@ def check_step_error(job_dir, step_dir):
     return ""
 
 
+def _as_number(value):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return int(number) if number == int(number) else number
+
+
+def _global_batch_size(row, config_values):
+    """Global batch size: samples consumed per optimizer step.
+
+    Prefers the value the composed YAML declares under
+    ``model.training.global_batch_size``: that is the authoritative number
+    (Megatron re-derives its gradient accumulation from it at runtime, so it
+    equals samples-per-step for every framework). When the config is missing
+    or does not carry it, fall back to micro-batch x accumulation x
+    data-parallel size: the whole world is data-parallel for DDP/FSDP/ZeRO
+    (HSDP shard groups do not change it: every replica contributes to the
+    same optimizer step), while Megatron's world also spans TP/PP ranks that
+    process the same samples, so its factor is the run's DP size. Last
+    resort: the configured nodes x gpus-per-node.
+    """
+    declared = _as_number(config_values.get("model.training.global_batch_size"))
+    if declared:
+        return declared
+
+    batch = _as_number(row.get("Batch Size"))
+    accum = _as_number(row.get("Accumulation Gradients"))
+    if not batch or not accum:
+        return ""
+
+    if str(row.get("Framework", "")).startswith("megatron"):
+        factor = _as_number(row.get("Data Parallel (DP)"))
+    else:
+        factor = _as_number(row.get("Total GPUs used"))
+    if factor is None:
+        nodes = _as_number(row.get("Number of Nodes"))
+        gpus_per_node = _as_number(row.get("GPUs per Node"))
+        if nodes and gpus_per_node:
+            factor = nodes * gpus_per_node
+    if factor is None:
+        return ""
+
+    value = batch * accum * factor
+    return int(value) if value == int(value) else value
+
+
 def build_row(
     job_dir,
     step_dir,
@@ -335,7 +385,7 @@ def build_row(
 
     for key, value in config_values.items():
         row[f"Config.{key}"] = value
-        display_key = CONFIG_TO_DISPLAY.get(key)
+        display_key = YAML_TO_DISPLAY.get(key)
         if display_key and value not in (None, "???"):
             row[display_key] = value
 
@@ -344,6 +394,32 @@ def build_row(
         if display_key:
             row[display_key] = value
         row[key] = value
+
+    # Following if is temp hack that serves for the cases,
+    # where shard_group_size is set in the YAML config
+    # The rull is that if HSDP is to be used,
+    # then the shard_group_size must be set in the YAML config.
+    # Otherwise, the shard_group_size is set None/Null
+    #
+    # Shard Group Size is read from yaml config
+    # check YAML_TO_DISPLAY entries
+    shard_group_size = config_values.get("framework.shard_group_size")
+
+    if shard_group_size is not None:
+        nodes = config_values.get("slurm.sbatch.nodes")
+        gpus_per_node = config_values.get("slurm.sbatch.gpus_per_node")
+        world_size = int(nodes) * int(gpus_per_node)
+        if world_size > 1:
+            # Use the value already in the row: it is the config's
+            # framework.parallelism_name, overridden by the training-summary
+            # metric when the run succeeded. For runs that never ran,
+            # metrics is empty and only the config value is available.
+            base = row.get("TypeParallelism") or metrics.get("parallelism_type")
+            # shard_group_size is only set for FSDP HSDP now that the
+            # DeepSpeed hpZ (ZeRO++) path has been removed, so DP here is
+            # the number of HSDP replicas.
+            row["Data Parallel (DP)"] = int(world_size) / int(shard_group_size)
+            row["TypeParallelism"] = f"{base}-hsdp" if base else ""
 
     # Insert the captured error into the Comment column when the experiment
     # failed. The error may be stored under the flattened key "error" or under
@@ -354,6 +430,8 @@ def build_row(
     )
     if error_message:
         row["Comment"] = error_message
+
+    row["Global Batch Size"] = _global_batch_size(row, config_values)
     return row
 
 
@@ -434,6 +512,7 @@ def display_columns_for_rows(rows):
             and key.rsplit(".", 1)[-1] in {"TP", "PP", "DP", "CP", "SP", "EP"}
             for key in row
         )
+        or row.get("Data Parallel (DP)", "") not in ("", None)
         for row in rows
     )
     if has_parallelism_type_dict:
@@ -484,11 +563,15 @@ def main():
 
     fieldnames = display_columns_for_rows(rows)
     if args.output is None:
-        args.output = Path(
+        args.output = (
             f"analytics/results/training_summary_jobs_{'-'.join(set(args.job_ids))}.csv"
         )
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    with args.output.open("w", newline="") as csv_file:
+
+    args.output = str(args.output)
+    if not args.output.endswith(".csv"):
+        args.output = args.output + ".csv"
+    Path(args.output).parent.mkdir(parents=True, exist_ok=True)
+    with open(args.output, "w", newline="") as csv_file:
         writer = csv.DictWriter(csv_file, fieldnames=fieldnames, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(rows)

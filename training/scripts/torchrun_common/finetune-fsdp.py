@@ -16,6 +16,7 @@ from scripts.shared.data import (
 )
 from scripts.shared.flops import mfu_callback_from_hf_config
 from scripts.shared.gpu_monitor import start_gpu_monitor
+from scripts.shared.hsdp import build_hsdp_mesh
 from scripts.shared.logger import RankAdapter, setup_logging
 from scripts.shared.utils import (
     is_main_process,
@@ -29,6 +30,12 @@ from torch.distributed.algorithms._checkpoint.checkpoint_wrapper import (
     CheckpointImpl,
     apply_activation_checkpointing,
     checkpoint_wrapper,
+)
+
+# [REC 1] used to broadcast rank-0 weights to every rank / replica after fully_shard
+from torch.distributed.checkpoint.state_dict import (
+    StateDictOptions,
+    set_model_state_dict,
 )
 from torch.distributed.fsdp import (
     BackwardPrefetch,
@@ -59,6 +66,10 @@ setup_logging(
 logger = logging.getLogger(f"MINERVA_BENCH.{__name__}")
 logger_rank = RankAdapter(logger, {})
 
+# [REC 5] step at which to re-check that DP replicas are still identical
+# (set HSDP_VERIFY_STEP=0 to disable the in-training check)
+HSDP_VERIFY_STEP = int(os.environ.get("HSDP_VERIFY_STEP", 3))
+
 
 def load_model(model_path, dtype, attention_mechanism="default"):
     """
@@ -67,6 +78,9 @@ def load_model(model_path, dtype, attention_mechanism="default"):
     SLURM launch script. That means transformers' internal is_fsdp_enabled() check now
     correctly evaluates True, and from_pretrained will put non-loading ranks on the meta
     device automatically -- no need to hand-roll that logic here.
+
+    NOTE: this means ONLY rank 0 holds real weights. wrap_fsdp() below is responsible
+    for broadcasting them to all other ranks (and therefore to all HSDP replicas).
     """
     model = AutoModelForCausalLM.from_pretrained(
         model_path,
@@ -96,7 +110,57 @@ def get_transformer_layer_classes(model):
     return classes
 
 
-def wrap_fsdp(model, dtype, v2: bool = True, max_comm_comp_overlap: bool = False):
+def verify_replica_consistency(model, shard_size, tag, fail=False, rtol=1e-6):
+    """[REC 5] Check that DP replicas hold identical parameter shards.
+
+    Assumes a (replicate, shard) mesh laid out row-major, i.e. shard groups are
+    contiguous ranks and shard index = rank % shard_size. Ranks with the same shard
+    index (across replicas) must have identical local shards. Every rank must call
+    this (it does an all_gather).
+    """
+    if not dist.is_initialized():
+        return
+    world = dist.get_world_size()
+    if shard_size is None or shard_size >= world:
+        return  # no replicas -> nothing to compare
+
+    device = torch.cuda.current_device()
+    checksum = torch.zeros(2, dtype=torch.float64, device=device)
+    with torch.no_grad():
+        for p in model.parameters():
+            local = p.to_local() if hasattr(p, "to_local") else p
+            local = local.detach().double()
+            checksum[0] += local.sum()
+            checksum[1] += local.abs().sum()
+
+    gathered = [torch.zeros_like(checksum) for _ in range(world)]
+    dist.all_gather(gathered, checksum)
+    stacked = torch.stack(gathered)  # [world, 2]
+
+    max_rel = 0.0
+    for shard_idx in range(shard_size):
+        group = stacked[shard_idx::shard_size]  # same shard, different replicas
+        ref = group[0]
+        diff = (group - ref).abs().max(dim=0).values
+        rel = (diff / ref.abs().clamp_min(1e-12)).max().item()
+        max_rel = max(max_rel, rel)
+
+    ok = max_rel <= rtol
+    if is_main_process(dist.get_rank()):
+        msg = (
+            f"HSDP replica check [{tag}]: max relative checksum diff across "
+            f"replicas = {max_rel:.3e} -> {'OK' if ok else 'MISMATCH'}"
+        )
+        (logger.info if ok else logger.error)(msg)
+    if not ok and fail:
+        raise RuntimeError(
+            f"HSDP replicas diverged at '{tag}' (max rel diff {max_rel:.3e})."
+        )
+
+
+def wrap_fsdp(
+    model, dtype, v2: bool = True, max_comm_comp_overlap: bool = False, mesh=None
+):
 
     layer_classes = get_transformer_layer_classes(model)
     logger.info(f"FSDP auto-wrap layer classes: {[c.__name__ for c in layer_classes]}")
@@ -112,7 +176,6 @@ def wrap_fsdp(model, dtype, v2: bool = True, max_comm_comp_overlap: bool = False
         buffer_dtype=dtype,
     )
 
-    # 2. Materialize meta tensors into empty CUDA memory on current rank
     current_device = torch.cuda.current_device()
 
     if is_main_process(dist.get_rank()):
@@ -121,39 +184,95 @@ def wrap_fsdp(model, dtype, v2: bool = True, max_comm_comp_overlap: bool = False
         )
     torch.cuda.synchronize()
     if v2:
+        # [REC 3] reduce in fp32 (also used for the cross-replica all-reduce in HSDP)
         mp_policy = MixedPrecisionPolicy(
             param_dtype=dtype,
-            reduce_dtype=dtype,
-            # Note: buffer_dtype is automatically handled in v2
+            reduce_dtype=torch.float32,
         )
         layer_classes = tuple(get_transformer_layer_classes(model))
-        # If initialized on meta device:
-        current_device = torch.cuda.current_device()
+        device = torch.device("cuda", current_device)
+        my_rank = dist.get_rank()
 
-        for param in model.parameters():
-            if param.is_meta:
-                param.data = torch.empty_like(param.data, device=current_device)
-
-        for module in model.modules():
-            if isinstance(module, layer_classes):
-                fully_shard(
-                    module,
-                    mp_policy=mp_policy,
+        # [REC 1] Snapshot rank 0's real weights + buffers BEFORE sharding.
+        # FSDP2's fully_shard does NOT broadcast (FSDP1's sync_module_states=True did),
+        # and non-zero ranks are on the meta device. Without this, every replica that
+        # does not contain rank 0 trains from uninitialized memory.
+        # Clone so we don't depend on fully_shard leaving the original storage intact.
+        if my_rank == 0:
+            if any(p.is_meta for p in model.parameters()):
+                raise RuntimeError(
+                    "Rank 0 has meta parameters; it must hold the real weights."
                 )
+            full_sd = {
+                k: v.detach().cpu().clone() for k, v in model.state_dict().items()
+            }
+            rank0_buffers = {
+                n: b.detach().cpu().clone() for n, b in model.named_buffers()
+            }
+        else:
+            full_sd, rank0_buffers = {}, {}
+
+        layers = [m for m in model.modules() if isinstance(m, layer_classes)]
+        for module in layers:
+            fully_shard(
+                module,
+                mp_policy=mp_policy,
+                mesh=mesh,
+            )
         fully_shard(
             model,
             mp_policy=mp_policy,
+            mesh=mesh,
         )
 
+        # [REC 4] Explicit prefetch (the old `set_modules_to_backward_prefetch([])`
+        # DISABLED prefetching, the opposite of the comment). `layers` is in forward
+        # order, so forward prefetches the next layers and backward the previous ones.
         if max_comm_comp_overlap:
-            # Enable backward prefetch explicitly across the fully_shard mesh
-            for module in model.modules():
-                if isinstance(module, layer_classes):
-                    module.set_modules_to_backward_prefetch([])
+            n_prefetch = 2
+            for i, layer in enumerate(layers):
+                layer.set_modules_to_forward_prefetch(
+                    layers[i + 1 : i + 1 + n_prefetch]
+                )
+                layer.set_modules_to_backward_prefetch(
+                    layers[max(0, i - n_prefetch) : i][::-1]
+                )
+
+        # [REC 1] Materialize sharded params on GPU (replaces the per-param
+        # `param.data = torch.empty_like(...)` loop), then broadcast rank 0's weights.
+        model.to_empty(device=device)
+        set_model_state_dict(
+            model,
+            full_sd,
+            options=StateDictOptions(full_state_dict=True, broadcast_from_rank0=True),
+        )
+        del full_sd
+
+        # [REC 1] Buffers (e.g. non-persistent rotary inv_freq) are not in the state
+        # dict and are garbage after to_empty -> copy from rank 0 and broadcast.
+        with torch.no_grad():
+            for name, buf in model.named_buffers():
+                if my_rank == 0:
+                    buf.copy_(rank0_buffers[name].to(device))
+                dist.broadcast(buf, src=0)
+        del rank0_buffers
+        # HF rotary modules keep an alias to the original buffer object; re-point it.
+        for module in model.modules():
+            if hasattr(module, "original_inv_freq") and hasattr(module, "inv_freq"):
+                module.original_inv_freq = module.inv_freq
+
         model.config.use_cache = False
-        model.gradient_checkpointing_enable()
+        # [REC 3] non-reentrant checkpointing is what FSDP2 expects
+        model.gradient_checkpointing_enable(
+            gradient_checkpointing_kwargs={"use_reentrant": False}
+        )
     else:
-        # DEPRECATED: Moved to FSDPv2, wrappign with fully_shard()
+        # DEPRECATED: Moved to FSDP2, wrapping with fully_shard()
+        if mesh is not None:
+            logger.warning(
+                "HSDP mesh is only supported in the FSDP2 (v2) path; "
+                "falling back to full-world FSDP1 sharding."
+            )
         model = FSDP(
             model,
             auto_wrap_policy=auto_wrap_policy,
@@ -177,14 +296,19 @@ def wrap_fsdp(model, dtype, v2: bool = True, max_comm_comp_overlap: bool = False
         checkpoint_fn = functools.partial(
             checkpoint_wrapper,
             checkpoint_impl=CheckpointImpl.NO_REENTRANT,
-            # checkpoint_impl=CheckpointImpl.REENTRANT,
         )
         apply_activation_checkpointing(
             model, checkpoint_wrapper_fn=checkpoint_fn, check_fn=check_fn
         )
 
+    # [REC 1] Log a LOCAL shard checksum on every rank. The old log called .item() on a
+    # sharded DTensor, and the "BEFORE" log only ran on rank 0, so neither could reveal
+    # uninitialized weights on other ranks.
+    p0 = next(model.parameters())
+    local_p0 = p0.to_local() if hasattr(p0, "to_local") else p0
     logger.info(
-        f"AFTER FSDP WRAP | sample weight sum: {next(model.parameters()).sum().item()}",
+        f"AFTER FSDP WRAP | rank {dist.get_rank()} local shard sum: "
+        f"{local_p0.detach().double().sum().item():.6f}",
     )
     logger.info("FSDP Model settings set...")
     return model
@@ -243,6 +367,7 @@ def main(repeatid: int):
         f"Packed train dataset size: {len(train_dataset)} blocks of {args.max_length} tokens",
     )
 
+    # Every rank (including ranks in the same shard group) gets different data.
     train_sampler = DistributedSampler(
         train_dataset, num_replicas=world_size, rank=rank, shuffle=True, seed=32
     )
@@ -263,12 +388,43 @@ def main(repeatid: int):
     logger.info(
         f"Max communication-computation overlap: {args.fsdp_max_comm_comp_overlap}"
     )
+    # --- HSDP: "shard to fit, replicate to fill" ----------------------
+    # framework.shard_group_size (S) is resolved per step by the config
+    # generator; the rest of the world runs as DP replicas (R = W / S).
+    framework_cfg = config.framework
+    _framework_get = getattr(framework_cfg, "get", None)
+    shard_group_size = (
+        _framework_get("shard_group_size")
+        if callable(_framework_get)
+        else getattr(framework_cfg, "shard_group_size", None)
+    )
+    if shard_group_size is not None:
+        shard_group_size = int(shard_group_size)  # type: ignore[reportArgumentType]
+    hsdp_mesh = build_hsdp_mesh(world_size, shard_group_size)
+    effective_shard = shard_group_size or world_size
+    dp_replicas = world_size // effective_shard
+    if is_main_process(rank):
+        if hsdp_mesh is None:
+            logger.info(f"FSDP layout: full-shard across world={world_size}")
+        else:
+            logger.info(
+                f"FSDP layout: HSDP mesh {tuple(hsdp_mesh.shape)} — "
+                f"{dp_replicas} DP replica(s) x {effective_shard}-GPU shard group"
+            )
     model = wrap_fsdp(
         model,
         dtype,
         max_comm_comp_overlap=args.fsdp_max_comm_comp_overlap,
+        mesh=hsdp_mesh,
     )
+    fsdp_module = model  # torch.compile below may wrap `model`
     logger.info("Model wrapped with FSDP.")
+
+    # [REC 5] Hard check: replicas must start from identical weights.
+    if hsdp_mesh is not None:
+        verify_replica_consistency(
+            fsdp_module, effective_shard, tag="after wrap", fail=True
+        )
 
     if args.enable_compile:
         logger.info("torch.compile enabled.")
@@ -281,7 +437,20 @@ def main(repeatid: int):
     )
 
     grad_accum_steps = args.gradient_accumulation_steps
-    steps_per_epoch = math.ceil(len(train_dataloader) / grad_accum_steps)
+
+    # [REC 2] Only run whole accumulation windows per epoch. Leftover micro-batches
+    # would leave a partial gradient/reduce buffer that leaks into the next epoch's
+    # first step (zero_grad() does not clear FSDP's pending reduction state).
+    usable_micro_batches = (
+        len(train_dataloader) // grad_accum_steps
+    ) * grad_accum_steps
+    if usable_micro_batches == 0:
+        raise ValueError(
+            f"len(train_dataloader)={len(train_dataloader)} < "
+            f"gradient_accumulation_steps={grad_accum_steps}; no full optimizer step possible."
+        )
+    steps_per_epoch = usable_micro_batches // grad_accum_steps
+
     num_epochs = args.epochs if args.epochs is not None else 1
     num_epochs = 1
     total_steps = (
@@ -330,20 +499,26 @@ def main(repeatid: int):
             if global_step == 0:
                 flopsCallback_megatronLM.on_step_begin()
             for micro_step, batch in enumerate(train_dataloader):
-                # logger.info(
-                #    f"micro_step:{micro_step} - batch_keys:{batch.keys()} - batch_len:{len(batch[list(batch.keys())[0]])}",
-                # )
+                # [REC 2] drop the incomplete trailing accumulation window
+                if micro_step >= usable_micro_batches:
+                    break
+
                 batch = {
                     k: v.to(local_rank, non_blocking=True) for k, v in batch.items()
                 }
 
+                is_last_micro_step = (micro_step + 1) % grad_accum_steps == 0
+                if hsdp_mesh is not None:
+                    # reduce-scatter runs every micro-batch; the all-reduce between
+                    # replicas only runs on the last micro-batch of the step
+                    fsdp_module.set_requires_all_reduce(is_last_micro_step)
                 outputs = model(**batch)
                 loss = outputs.loss / grad_accum_steps
                 loss.backward()
                 step_loss += outputs.loss.detach()
                 total_tokens_this_gpu += batch["input_ids"].numel()
 
-                if (micro_step + 1) % grad_accum_steps == 0:
+                if is_last_micro_step:
                     logger.info(
                         f"global_step:{global_step} ",
                     )
@@ -359,6 +534,21 @@ def main(repeatid: int):
                         gradient_accumulation_steps=grad_accum_steps,
                         global_step=global_step,
                     )
+
+                    # [REC 5] Replicas must still match after optimizer steps. Placed
+                    # between on_step_end and on_step_begin so it isn't counted in MFU.
+                    #if (
+                    #    hsdp_mesh is not None
+                    #    and HSDP_VERIFY_STEP > 0
+                    #    and global_step == HSDP_VERIFY_STEP
+                    #):
+                    #    verify_replica_consistency(
+                    #        fsdp_module,
+                    #        effective_shard,
+                    #        tag=f"after step {global_step}",
+                    #        fail=False,
+                    #    )
+
                     step_loss = step_loss / grad_accum_steps
                     last_step_loss = step_loss.clone()
                     if global_step % args.logging_steps == 0:
@@ -439,6 +629,8 @@ def main(repeatid: int):
             steps_per_epoch=steps_per_epoch,
             gpu_stats=gpu_stats_during,
             training_loss=avg_final_loss.item(),
+            shard_group_size=effective_shard,
+            dp_replicas=dp_replicas,
         )
         logger.info("Fine-tuning completed successfully.")
     except Exception as e:

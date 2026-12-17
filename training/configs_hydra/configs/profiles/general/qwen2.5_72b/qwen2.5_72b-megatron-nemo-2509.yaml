@@ -5,12 +5,16 @@
 selection:
   models: [qwen2.5_72b]
   frameworks: [megatron-nemo-2509]
+  datasets: [tulu-3-sft-mixture]
 
 model:
-  max_gpus_scale: 64
+  max_gpus_scale: 128
   megatron_parallelism_supported:
     - tp
     - pp
     - dp
   megatron_parallelism_allowed:
     tp: ["${arch.node.gpus_per_node}"]
+  combinations:
+    global_batch_sizes: [1024, 2048]
+

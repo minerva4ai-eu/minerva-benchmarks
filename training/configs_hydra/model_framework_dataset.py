@@ -18,10 +18,11 @@
 MODELS = [
     "gemma3_1b",
     "mistral_7b",
-    "llama3_8b",
-    "llama3_70b",
-    "alia_40b",
-    "qwen2.5_7b",
+    # "llama3_8b",
+    # "llama3_70b",
+    # "alia_40b",
+    # "qwen2.5_7b",
+    "qwen3_32b",
     "qwen2.5_72b",
     # "gemma3_12b",
 ]

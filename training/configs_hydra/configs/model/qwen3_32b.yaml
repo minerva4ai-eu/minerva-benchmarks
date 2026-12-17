@@ -1,0 +1,39 @@
+defaults:
+  - base_training
+  - _self_
+
+name: qwen3_32b # MUST BE same as the filename
+path: ${oc.env:MODEL_QWEN3_32B_PATH}
+
+# transformer dims — Qwen/Qwen3-32B (text-only LLM, Apache-2.0)
+# 32,762,106,880 params: 64 layers + 2 × (151936 × 5120) embed/lm_head
+total_params_billions: 32.8
+architecture_type: dense
+num_layers:           64
+hidden_dim:           5120
+ffn_intermediate_dim: 25600
+num_attention_heads:  64
+num_kv_heads:         8          # GQA — 8:1 ratio
+head_dim:             128        # 64 heads × 128 = 8192 (≠ hidden_dim)
+
+# attention
+attention_type: gqa
+
+max_gpus_scale: 64
+frameworks_supported:
+  - torchrun-cuda128
+  - torchrun-cuda130
+  - accelerate-cuda128
+  - accelerate-cuda130
+  - deepspeed-cuda128
+  - deepspeed-cuda130
+  - megatron-nemo-2509
+parallelism_supported:
+  - fsdp
+  - zero3
+megatron_parallelism_supported:
+  - tp
+  - pp
+  - dp
+megatron_parallelism_allowed:
+  tp: ["${arch.node.gpus_per_node}"]   # allowed TP sizes; here one full node

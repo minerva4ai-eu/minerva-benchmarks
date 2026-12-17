@@ -22,11 +22,35 @@
   "training": {
     "presets": [
       {
-        "name": "Mistral 7B, FSDP",
+        "name": "Mistral 7B: sharding strategies @ 8 GPUs",
         "filters": {
-          "system_label": [
-            "MareNostrum 5"
+          "model": [
+            "mistral_7b"
           ],
+          "family": [
+            "Sharded data parallel"
+          ],
+          "parallelism": [
+            "fsdp",
+            "fsdp-hsdp",
+            "zero2",
+            "zero3"
+          ],
+          "gpus": [
+            8
+          ],
+          "batch_size": [
+            2
+          ]
+        },
+        "compare": {
+          "x": "parallelism",
+          "color": "framework"
+        }
+      },
+      {
+        "name": "Mistral 7B: FSDP scaling",
+        "filters": {
           "model": [
             "mistral_7b"
           ],
@@ -35,22 +59,52 @@
           ],
           "batch_size": [
             2
-          ],
-          "gpus": [
-            8
           ]
         },
         "compare": {
-          "x": "framework",
-          "color": "system_label"
+          "x": "gpus",
+          "color": "framework"
         }
       },
       {
-        "name": "Gemma 1B, DDP",
+        "name": "Mistral 7B: Megatron layouts",
         "filters": {
-          "system_label": [
-            "MareNostrum 5"
+          "model": [
+            "mistral_7b"
           ],
+          "framework": [
+            "megatron-nemo-2509"
+          ],
+          "parallelism": [
+            "megatron-nemo-2509"
+          ]
+        },
+        "compare": {
+          "x": "parallel_config",
+          "color": "batch_size"
+        }
+      },
+      {
+        "name": "Qwen2.5 72B: Megatron at scale",
+        "filters": {
+          "model": [
+            "qwen2.5_72b"
+          ],
+          "framework": [
+            "megatron-nemo-2509"
+          ],
+          "parallelism": [
+            "megatron-nemo-2509"
+          ]
+        },
+        "compare": {
+          "x": "gpus",
+          "color": "parallel_config"
+        }
+      },
+      {
+        "name": "Gemma 1B: DDP scaling",
+        "filters": {
           "model": [
             "gemma_1b"
           ],
@@ -59,62 +113,11 @@
           ],
           "batch_size": [
             2
-          ],
-          "gpus": [
-            8
           ]
         },
         "compare": {
-          "x": "framework",
-          "color": "system_label"
-        }
-      },
-      {
-        "name": "Qwen 7B, Megatron",
-        "filters": {
-          "system_label": [
-            "MareNostrum 5"
-          ],
-          "model": [
-            "qwen2.5_7b"
-          ],
-          "framework": [
-            "megatron-nemo-2509"
-          ],
-          "batch_size": [
-            2
-          ],
-          "gpus": [
-            16
-          ]
-        },
-        "compare": {
-          "x": "parallel_config",
-          "color": "system_label"
-        }
-      },
-      {
-        "name": "Llama 70B, Megatron",
-        "filters": {
-          "system_label": [
-            "MareNostrum 5"
-          ],
-          "model": [
-            "llama3_70b"
-          ],
-          "framework": [
-            "megatron-nemo-2509"
-          ],
-          "batch_size": [
-            2
-          ],
-          "gpus": [
-            64
-          ]
-        },
-        "compare": {
-          "x": "parallel_config",
-          "color": "system_label"
+          "x": "gpus",
+          "color": "framework"
         }
       }
     ],

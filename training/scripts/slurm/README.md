@@ -106,7 +106,12 @@ Composes preparation-only configs for the `megatron-nemo-2509` framework and sub
 
 Options: `--configs-path PATH`, required `--config-name NAME`, `--profile NAME` (see [Benchmark Profiles](#benchmark-profiles)), `--runs-dir PATH`, comma-separated `--models NAMES`, and `--dry-run`. Dry-run still writes the generated configs; it skips submission.
 
-### `results` — Collect Training Results
+### `results` — Collect and Merge Training Results
+
+`results` collects training summaries for Slurm job IDs and has one subcommand, `merge`, for combining
+collected results CSVs.
+
+#### Collect results per job IDs
 
 ```bash
 bash minerva-cli.sh results --jobids 45917001,45917002 [OPTIONS]
@@ -126,6 +131,48 @@ Example:
 bash minerva-cli.sh results --jobids 45917001,45917002 --root benchmark-runs-MN5-singularity
 ```
 
+#### `results merge` — Merge an Update CSV into a Base CSV
+
+```bash
+bash minerva-cli.sh results merge BASE.csv UPDATE.csv --output MERGED.csv [--mode replace|concat] [--force]
+```
+
+Merges exactly two results CSV files into a new file: the first is the base
+(the file the merge is applied to), the second provides the update context.
+The output schema is the union of both files' columns (base order first);
+input files are never modified. Existing output files are not overwritten
+unless `--force` is given.
+
+| Option | Default | Description |
+|---|---|---|
+| `--output, -o PATH` | Required | Output CSV file to write the merged results into. |
+| `--mode MODE` | `replace` | `replace`: experiments present in both files (same identity, see below) conflict, and the conflicting run with the highest `Training Throughput (tokens/sec)` is kept (ties: the update file wins); update-only experiments are appended. `concat`: the base is kept untouched and only update rows whose experiment is not already in the base are appended — no overwrite. |
+| `--force` | Off | Overwrite the output file if it already exists. |
+
+Two rows have the same identity when they share every run-defining
+configuration column (supercomputer, model, framework, dataset, parallelism
+type and TP/PP/DP/CP/SP/EP, nodes/GPUs, precision, batch size, gradient
+accumulation, max length, trainable parameters, learning rate, repeat ID).
+Statistical repeats (Repeat ID) are distinct runs and are preserved; only
+re-runs of the same (configuration, repeat) collide. Remaining run
+provenance (Job/Step ID, Date, Comment, Source Directory) and measured
+metrics are not part of the identity.
+
+In `replace` mode, base rows keep their original order and are only dropped
+where an update identity replaces them; base-only rows (including any
+base-internal duplicates) are never touched. In `concat` mode, update rows
+matching a base identity are skipped.
+
+Examples:
+
+```bash
+# Apply a fix/rerun file onto the campaign base, keeping the best run per experiment
+bash minerva-cli.sh results merge campaign.csv mistral7b-fix.csv --output campaign-merged.csv
+
+# Add only the new experiments from the update file (nothing overwritten)
+bash minerva-cli.sh results merge campaign.csv mistral7b-fix.csv --output campaign-all.csv --mode concat
+```
+
 ## Submission Flow
 
 1. `run` composes valid `BenchmarkConfig` combinations, or loads supplied YAML files.
@@ -140,7 +187,7 @@ bash minerva-cli.sh results --jobids 45917001,45917002 --root benchmark-runs-MN5
 
 ```text
 scripts/slurm/
-├── cli.py       # Click commands: run, prepare, results
+├── cli.py       # Click commands: run, prepare, results (merge subcommand)
 ├── submitter.py # Config writing, environment setup, and sbatch submission
 ├── monitor.py   # Monitoring helpers; no status CLI command is registered
 └── utils.py     # Shared YAML, JSONL, path, and terminal-formatting helpers
