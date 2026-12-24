@@ -23,6 +23,8 @@ frameworks_supported:
   - torchrun-cuda130
   - accelerate-cuda128
   - accelerate-cuda130
+  - torchrun-rocm1010
+  - accelerate-rocm1010
 parallelism_supported:
   - none
   - ddp

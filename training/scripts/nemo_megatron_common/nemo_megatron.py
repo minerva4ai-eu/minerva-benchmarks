@@ -221,6 +221,22 @@ class TorchProfilerCallback(pl.Callback):
         self.profiler.stop()
 
 
+class SkipTeardownToCpuCallback(pl.Callback):
+    """Skip Lightning's end-of-fit copy of the model and optimizer states to the CPU.
+
+    Strategy.teardown() moves the module and the fp32 optimizer states to host memory.
+    On MI300A (APU) host and GPU share the same HBM, so this copy duplicates tens of
+    GB per rank and the job gets OOM-killed after the last step. The benchmark does
+    not use the model after training, so the copy is pure overhead.
+    """
+
+    def on_train_end(
+        self, trainer: "pl.Trainer", pl_module: "pl.LightningModule"
+    ) -> None:
+        pl_module.cpu = lambda: pl_module  # instance attribute shadows Module.cpu
+        trainer.strategy.optimizers = []  # nothing for _optimizers_to_device to move
+
+
 class LossCaptureCallback(pl.Callback):
     """Capture the last logged training loss from the Lightning trainer.
 
@@ -366,6 +382,10 @@ def main(repeatid: int):
     # that local zero -> NaN. This flag instead sums the loss and divides by the total
     # token count over the whole CP group, so no rank divides by its own zero.
     model_config.calculate_per_token_loss = True
+    if torch.version.hip:
+        # The ROCm apex wgrad_gemm_accum_fp32 kernel (gradient_accumulation_fusion) is
+        # ~1000x slower than a plain hipBLASLt GEMM on MI300A: keep the unfused wgrad.
+        model_config.gradient_accumulation_fusion = False
     if args.gradient_checkpointing:
         model_config.recompute_granularity = "full"
         model_config.recompute_method = "uniform"
@@ -438,6 +458,8 @@ def main(repeatid: int):
     # Training loss capture (for the shared training summary)
     loss_callback = LossCaptureCallback()
     callbacks.append(loss_callback)
+    if torch.version.hip:
+        callbacks.append(SkipTeardownToCpuCallback())
 
     # Pytorch Profiler
     if args.pytorch_profiler:

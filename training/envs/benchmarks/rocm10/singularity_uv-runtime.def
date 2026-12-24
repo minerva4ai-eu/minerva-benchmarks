@@ -1,0 +1,77 @@
+Bootstrap: docker
+From: ubuntu:24.04
+
+%labels
+    Version         1.0.0
+    Description     MINERVA training benchmarks python environment built with uv from pyproject.toml
+                    ROCm 10.1.0 (PyTorch wheels ship the ROCm runtime) - Adastra MI300A (gfx942)
+    InstallMethod   uv
+
+%files
+    pyproject.toml /app/uv-env/pyproject.toml
+    uv.lock /app/uv-env/uv.lock
+
+%post
+    _CWD="/app/uv-env"
+    FLASH_ATTN_TAG="v2.8.3"
+
+    mkdir -p "$_CWD"
+    cd "$_CWD"
+
+    echo "==> Installing system dependencies..."
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates curl git \
+        build-essential \
+        libnuma1 libelf1t64 libdrm2 libdrm-amdgpu1 \
+        libhwloc15 libnl-3-200
+
+    echo "==> Installing uv..."
+    # Pinned: uv >= 0.14 rejects the rocm-sdk-core 10.1.0 wheel (console script "amdclang++")
+    curl -LsSf https://astral.sh/uv/0.11.33/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh
+    uv --version
+
+    rm -rf /var/lib/apt/lists/*
+
+    echo "==> Installing packages from pyproject.toml with uv..."
+    export UV_PYTHON_INSTALL_DIR=/app/uv-python   # not under /root
+    export UV_NO_DEV=1
+    uv sync --locked
+
+    echo "==> Exposing ROCm runtime from wheels under unversioned names (libfabric hmem/rocr dlopen)..."
+    ROCM_CORE_LIB="$_CWD/.venv/lib/python3.12/site-packages/_rocm_sdk_core/lib"
+    mkdir -p /opt/rocm/lib
+    ln -sf "$(ls "$ROCM_CORE_LIB"/libhsa-runtime64.so.* | head -1)" /opt/rocm/lib/libhsa-runtime64.so
+    ln -sf "$(ls "$ROCM_CORE_LIB"/libamdhip64.so.* | head -1)" /opt/rocm/lib/libamdhip64.so
+    ls -l /opt/rocm/lib
+
+    echo "==> Installing flash-attn ${FLASH_ATTN_TAG} (Triton AMD backend)..."
+    export FLASH_ATTENTION_TRITON_AMD_ENABLE=TRUE
+    uv pip install --python "$_CWD/.venv/bin/python" --no-build-isolation \
+        "git+https://github.com/Dao-AILab/flash-attention@${FLASH_ATTN_TAG}"
+
+    ln -sf "$_CWD/.venv/bin/python" /usr/local/bin/python
+    ln -sf "$_CWD/.venv/bin/python" /usr/local/bin/python3
+
+    echo "==> Done. Environment installed at $_CWD/.venv"
+
+%environment
+    export LC_ALL=C.UTF-8
+    export LANG=C.UTF-8
+    export PATH=/app/uv-env/.venv/bin:/usr/local/bin:$PATH
+    export UV_PROJECT_ENVIRONMENT=/app/uv-env/.venv
+    export FLASH_ATTENTION_TRITON_AMD_ENABLE=TRUE
+    # MI300A only
+    export PYTORCH_ROCM_ARCH="gfx942"
+    # DeepSpeed: no JIT build of CUDA/HIP ops
+    export DS_BUILD_OPS=0
+
+%runscript
+    exec python "$@"
+
+%test
+    echo "--- Python version ---"
+    python --version
+    echo "--- torch / ROCm ---"
+    python -c "import torch; print(torch.__version__, 'HIP', torch.version.hip, 'GPUs', torch.cuda.device_count())"
+    python -c "import flash_attn; print('flash_attn', flash_attn.__version__)"

@@ -3,7 +3,6 @@ import functools
 import logging
 import os
 import signal
-import subprocess
 import time
 from typing import TYPE_CHECKING, Literal
 
@@ -32,17 +31,9 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 running = True
-query_fields = [
-    "timestamp",
-    "index",
-    "name",
-    "power.draw",
-    "memory.used",
-    "utilization.gpu",
-]
 cols = [
     "script_timestamp",
-    "nvidia_timestamp",
+    "device_timestamp",
     "gpu_index",
     "gpu_name",
     "power_draw_watts",
@@ -116,10 +107,10 @@ def handle_sigterm(signum, frame):
         lambda x: float(x)
     )
     gpus_metrics["utilization_percent"] = gpus_metrics["utilization_percent"].apply(
-        lambda x: int(x)
+        lambda x: float(x)
     )
     gpus_metrics["memory_used_GiB"] = gpus_metrics["memory_used_MiB"].apply(
-        lambda x: int(x) / 1024
+        lambda x: float(x) / 1024
     )
     gpus_metrics["gpu_index"] = gpus_metrics.gpu_index.apply(lambda x: str(x))
     # gpus_metrics["ts_hour"] = gpus_metrics.script_timestamp.apply(lambda x: x.time())
@@ -205,21 +196,17 @@ def get_gpu_metrics() -> list[list[str]]:
     if disable_monitoring:
         return []
 
-    query = ",".join(query_fields)
-    cmd = f"nvidia-smi --query-gpu={query} --format=csv,noheader,nounits"
+    # Vendor-agnostic: NVML on NVIDIA, amdsmi/sysfs on AMD (see gpu_backends.py)
+    from scripts.shared.gpu_backends import get_backend, sample_gpus
 
     try:
-        output = subprocess.check_output(cmd, shell=True).decode("utf-8")
-        lines = output.strip().split("\n")
-        gpu_data = []
-
-        for line in lines:
-            parts = [p.strip() for p in line.split(",")]
-            gpu_data.append(parts)
-        return gpu_data
-
-    except subprocess.CalledProcessError as e:
-        print("Error running nvidia-smi:", e)
+        ts = datetime.datetime.now().strftime("%Y/%m/%d %H:%M:%S.%f")[:-3]
+        return [
+            [ts, g["index"], g["name"], g["power_w"], g["mem_used_mib"], g["util_pct"]]
+            for g in sample_gpus()
+        ]
+    except Exception as e:
+        logger.warning("Error reading GPU metrics (%s backend): %s", get_backend().name, e)
         return []
 
 

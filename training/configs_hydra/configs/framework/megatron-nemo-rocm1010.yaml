@@ -1,0 +1,37 @@
+defaults:
+  - megatron-nemo-2509
+  - _self_
+
+# NeMo 2.5 / Megatron-Core 0.14 (same versions as megatron-nemo-2509) on ROCm 10.1.0 - Adastra MI300A.
+# Image: envs/benchmarks/nemo-rocm10/singularity_nemo-rocm10.def (machine Adastra-singularity).
+# Adastra only runs images deployed under /opt/software/containers/images/users/<group>/.
+# Venv (machine Adastra-venv): envs/benchmarks/nemo-rocm10/.venv, uv sync + post-install.sh.
+# Transformer Engine (TE layer spec, CK fused attention, fp8): in the image by default
+# (--build-arg INSTALL_TE=0 to skip), opt-in for the venv (INSTALL_TE=1 bash post-install.sh).
+# Note: the image currently deployed on Adastra was built without TE; a rebuild with TE is pending.
+# The NeMo checkpoint must then be imported with TE (it adds the TE '_extra_state' keys); such a
+# checkpoint also loads without TE, the reverse fails ('Missing key ... _extra_state').
+name: megatron-nemo-rocm1010
+parallelism_name: "megatron-nemo-rocm1010"
+
+python_environment: ${abs_path:envs/benchmarks/nemo-rocm10/.venv}
+singularity_container: ${abs_path:/opt/software/containers/images/users/dci/singularity_nemo-rocm10.sif}
+
+env:
+  # Megatron's default attention_backend=auto asserts NVTE_{FLASH,FUSED,UNFUSED}_ATTN are unset or 1.
+  # APPTAINERENV_* wins over the image's %environment (images built before 23-12-2026 set FLASH_ATTN=0).
+  APPTAINERENV_NVTE_FLASH_ATTN: "1"
+  APPTAINERENV_NVTE_FUSED_ATTN: "1"
+  APPTAINERENV_NVTE_UNFUSED_ATTN: "1"
+  # Transformer Engine on MI300A (no effect without TE). Plain variables reach both the venv and the
+  # image (not set in its %environment, no --cleanenv):
+  # - AOTriton is not built into TE (NVTE_FUSED_ATTN_AOTRITON=0 at build time): must be 0 at runtime too
+  # - AITER asm v3 FMHA kernels only ship for 304-CU (MI300X) and 80/64-CU (MI308) parts; on the
+  #   228-CU MI300A they fail with 'invalid resource handle': use the CK tile (v2) kernels
+  NVTE_FUSED_ATTN_AOTRITON: "0"
+  NVTE_CK_USES_FWD_V3: "0"
+  NVTE_CK_USES_BWD_V3: "0"
+  # venv: TE checks ROCM_PATH/.info/version against its build (the host /opt/rocm is 7.x).
+  # The image's %environment sets the same path for itself and takes precedence.
+  ROCM_PATH: ${framework.python_environment}/lib/python3.12/site-packages/_rocm_sdk_devel
+  ROCM_HOME: ${framework.python_environment}/lib/python3.12/site-packages/_rocm_sdk_devel

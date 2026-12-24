@@ -19,6 +19,7 @@ attention_type:       gqa       # grouped query attention, Flash Attention
 max_gpus_scale: 32
 frameworks_supported:
   - megatron-nemo-2509
+  - megatron-nemo-rocm1010
 megatron_parallelism_supported:
   - tp 
   - pp

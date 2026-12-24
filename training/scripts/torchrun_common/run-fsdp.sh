@@ -26,6 +26,15 @@ echo "LAUNCH FOLDER CONTENTS: MAX_MODEL_LENGTH: ${MAX_MODEL_LENGTH}, GPUS_PER_NO
 
 # Export environment variables
 export SRUN_CPUS_PER_TASK=${SLURM_CPUS_PER_TASK}
+# RAM-efficient FSDP loading (opt-in, set FSDP_LOW_HOST_RAM_LOADING=1 in the
+# framework/machine env, e.g. framework/*-rocm1010.yaml): non-main ranks load the
+# model on the meta device instead of duplicating the full weights in host RAM
+# (16 GiB for an 8B bf16 model per rank). Needed on MI300A (unified HBM).
+if [[ "${FSDP_LOW_HOST_RAM_LOADING:-0}" == "1" ]]; then
+    export ACCELERATE_USE_FSDP=1
+    export FSDP_CPU_RAM_EFFICIENT_LOADING=1
+fi
+export PYTORCH_HIP_ALLOC_CONF="${PYTORCH_HIP_ALLOC_CONF-expandable_segments:True}"
 ###################################################
 
 ##################################################
@@ -46,13 +55,21 @@ export NODE_RANK=$SLURM_PROCID
 gpu_plots_monitor_command="${runtime_prefix:+$runtime_prefix} python -m scripts.shared.gpu_plots"
 
 
+# --max_comm_comp_overlap is on by default; set FSDP_MAX_COMM_COMP_OVERLAP=0 in the
+# framework/machine env to disable it. Note: the flag currently turns FSDP2 backward prefetch
+# off (see wrap_fsdp); left on everywhere, Adastra included, to match the other sites.
+OVERLAP_FLAG=""
+if [[ "${FSDP_MAX_COMM_COMP_OVERLAP:-1}" == "1" ]]; then
+    OVERLAP_FLAG="--max_comm_comp_overlap"
+fi
+
 train_command="${runtime_prefix:+$runtime_prefix} torchrun \
     --nnodes $SLURM_STEP_NUM_NODES \
     --nproc_per_node $SLURM_GPUS_ON_NODE \
     --rdzv_id $SLURM_JOB_ID.$SLURM_STEP_ID \
     --rdzv_backend c10d \
     --rdzv_endpoint ${HEAD_NODE}:${MASTER_PORT} \
-    $TRAIN_MODULE --yaml $1 --max_comm_comp_overlap"
+    $TRAIN_MODULE --yaml $1 $OVERLAP_FLAG --dataloader_num_workers ${DATALOADER_NUM_WORKERS:-4}"
 
 
 prepare_train_command="${runtime_prefix:+$runtime_prefix} python -m scripts.shared.prepare --yaml $1 "

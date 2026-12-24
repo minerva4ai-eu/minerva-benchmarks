@@ -10,6 +10,8 @@ Training benchmarks run inside Singularity containers that contain a complete Py
 envs/
 ├── benchmarks/                    # Training benchmark 
 │   ├── cuda128-flash-attn/        # CUDA 12.8 + flash attn 
+│   ├── rocm10/                    # ROCm 10.1.0 (Adastra MI300A): accelerate / torchrun / deepspeed
+│   ├── nemo-rocm10/               # ROCm 10.1.0 (Adastra MI300A): NeMo 2.5 / Megatron-Core 0.14
 │   └── cuda130-flash-attn/        # CUDA 13.0 + flash attn 
 │       ├── pyproject.toml
 │       ├── uv.lock
@@ -80,6 +82,28 @@ cli/
 ```
 
 This environment is used by `minerva-cli.sh` to provide the Click-based CLI for benchmark submission.
+
+### ROCm environments (Adastra MI300A)
+
+Both use the ROCm 10.1.0 PyTorch wheels from `https://stable.repo.amd.com/rocm/whl-next/` (the wheels ship
+the ROCm runtime, no system ROCm needed) and the same `/app/uv-env` image layout, so the RCCL-over-Slingshot
+settings in `configs_hydra/configs/machine/Adastra/` (aws-ofi-rccl plugin + libfabric 1.23.1) apply to both.
+
+| Env | Frameworks | Modes | Notes |
+|-----|------------|-------|-------|
+| `rocm10/` | `*-rocm1010` (accelerate, torchrun, deepspeed) | venv + singularity | venv: `post-install.sh` (run by `install-all-envs.sh`) exposes the unversioned ROCm libs libfabric dlopens |
+| `nemo-rocm10/` | `megatron-nemo-rocm1010` | singularity only | Same NeMo/Megatron-Core versions as `nemo-2509` (nvcr.io/nvidia/nemo:25.09) |
+
+`nemo-rocm10` image specifics:
+- `rocm-sdk init` expands hipcc/headers/device libs (`rocm-sdk-devel`): the ROCm apex wheel JIT-compiles its
+  kernels, so `prebuild_apex_ops.py` pre-builds the ones Megatron uses into `/app/torch_extensions`
+  (forced to gfx942 / wavefront 64, no GPU at build time). Jobs then only get cache hits; the runtime lock
+  file needs `--writable-tmpfs` (set in `Adastra-singularity.yaml`).
+- Transformer Engine (ROCm fork) is built by default (+1-2 h; `--build-arg INSTALL_TE=0` to skip). Without it
+  Megatron uses its local layer specs (unfused attention) and fp8 (`bf16_fp8`) is unavailable.
+  Note: the image currently deployed on Adastra was built without TE; a rebuild with TE is pending.
+- Adastra only runs images deployed under `/opt/software/containers/images/users/<group>/`: the framework
+  configs point there, not to the build folder.
 
 ---
 

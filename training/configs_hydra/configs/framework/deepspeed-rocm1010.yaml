@@ -1,0 +1,13 @@
+defaults:
+  - deepspeed
+  - _self_
+
+name: deepspeed-rocm1010
+python_environment: ${abs_path:envs/benchmarks/rocm10/.venv}
+singularity_container: ${abs_path:/opt/software/containers/images/users/dci/uv-rocm10.sif}
+
+env:
+  # Overrides base.yaml experiment.env (framework env is applied last): on MI300A,
+  # expandable_segments + max_split_size_mb:128 inflates the caching allocator to
+  # ~100 GiB reserved/rank (7 GiB live) and the node OOM-kills the job (probe job 6397180).
+  PYTORCH_CUDA_ALLOC_CONF: "expandable_segments:True"

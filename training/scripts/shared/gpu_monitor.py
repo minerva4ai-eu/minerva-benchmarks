@@ -77,6 +77,10 @@ def start_gpu_monitor(interval_sec=5, n_gpus: int = 1):
     return stats, stop_flag
 
 
+def _zero_if_nan(x: float) -> float:
+    return 0.0 if x != x else x
+
+
 def get_gpu_stats(n_gpus: int = 1):
     """Return average and peak GPU memory, utilization, and power (GB, %, W)."""
     import os
@@ -94,26 +98,18 @@ def get_gpu_stats(n_gpus: int = 1):
 
     stats = {"mem_used": [], "util": [], "power": []}
     try:
-        import pynvml
+        # Vendor-agnostic: NVML on NVIDIA, amdsmi/sysfs on AMD (see gpu_backends.py)
+        from scripts.shared.gpu_backends import sample_gpus
 
-        pynvml.nvmlInit()
-        # n_gpus = torch.cuda.device_count()
-        for i in range(n_gpus):
-            handle = pynvml.nvmlDeviceGetHandleByIndex(i)
-            mem = pynvml.nvmlDeviceGetMemoryInfo(handle)
-            util = pynvml.nvmlDeviceGetUtilizationRates(handle)
-            power = (
-                pynvml.nvmlDeviceGetPowerUsage(handle) / 1000.0
-            )  # milliwatts → watts
-
-            stats["mem_used"].append(mem.used / 1024**3)
-            stats["util"].append(util.gpu)
-            stats["power"].append(power)
-
-        pynvml.nvmlShutdown()
+        samples = sample_gpus(n_gpus)
+        if not samples:
+            raise RuntimeError("no GPU telemetry backend")
+        for g in samples:
+            stats["mem_used"].append(_zero_if_nan(g["mem_used_mib"]) / 1024)  # MiB -> GiB
+            stats["util"].append(_zero_if_nan(g["util_pct"]))
+            stats["power"].append(_zero_if_nan(g["power_w"]))
     except Exception as e:
         print(f"Warning: Could not collect GPU stats: {e}")
-        # n_gpus = torch.cuda.device_count()
         stats["mem_used"] = [0] * n_gpus
         stats["util"] = [0] * n_gpus
         stats["power"] = [0] * n_gpus

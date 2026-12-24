@@ -1,0 +1,59 @@
+[project]
+name = "training-env-nemo-rocm1010"
+version = "0.1.0"
+requires-python = "==3.12.*"
+dependencies = [
+  # NeMo stack pinned to the versions of the CUDA reference image
+  # (nvcr.io/nvidia/nemo:25.09 -> NeMo 2.5.0 / Megatron-Core 0.14) for cross-site comparability.
+  "nemo-toolkit[nlp]==2.5.0",
+  "megatron-core==0.14.*",
+  # imported unconditionally by nemo.collections.llm (shipped in the NVIDIA image)
+  "nemo-run",
+
+  # ROCm 10.1.0 PyTorch stack, MI300A only (gfx942), same wheels as envs/benchmarks/rocm10
+  "torch[device-gfx942]==2.14.0+rocm10.1.0",
+  "torchvision[device-gfx942]==0.29.0a0+rocm10.1.0",
+  # explicit pin = enables the pre-release for this transitive dep only
+  "amd-torchvision-device-gfx942==0.29.0a0+rocm10.1.0",
+  # hipcc/headers: needed to build Transformer Engine (see .def) and Megatron JIT helpers
+  "rocm-sdk-devel==10.1.0",
+  # Fused kernels used by Megatron-Core (fused LayerNorm/Adam) built for ROCm 10.1.0
+  "apex==1.15.0+rocm10.1.0",
+
+  # Used by scripts/shared (monitoring, analytics, config loading)
+  "datasets",
+  "hydra-core",
+  "matplotlib",
+  "omegaconf",
+  "pandas",
+  "pyyaml",
+  "rich",
+  "scikit-learn",
+  "seaborn",
+  "trl",
+  # numpy<2 (NeMo nlp pin): pyarrow>=22 needs numpy>=2 at import time
+  "pyarrow==21.*",
+]
+
+# ROCm wheels only exist for linux x86_64
+[tool.uv]
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+# AMD index also mirrors generic packages (numpy, ...) with fewer versions:
+# pick the best version across AMD + PyPI instead of "first index wins".
+index-strategy = "unsafe-best-match"
+# NVIDIA-only packages pulled by nemo-toolkit[nlp]: CUDA builds, unusable on ROCm.
+# NeMo guards their imports (HAVE_MODELOPT / HAVE_RES ...), so drop them from the resolution.
+override-dependencies = [
+  "nvidia-resiliency-ext ; sys_platform == 'never'",
+]
+
+[[tool.uv.index]]
+name = "amd-rocm1010"
+url = "https://stable.repo.amd.com/rocm/whl-next/"
+
+[tool.uv.sources]
+torch = { index = "amd-rocm1010" }
+torchvision = { index = "amd-rocm1010" }
+amd-torchvision-device-gfx942 = { index = "amd-rocm1010" }
+rocm-sdk-devel = { index = "amd-rocm1010" }
+apex = { index = "amd-rocm1010" }
