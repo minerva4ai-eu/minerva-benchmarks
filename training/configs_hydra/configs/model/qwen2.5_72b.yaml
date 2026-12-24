@@ -24,6 +24,7 @@ max_gpus_scale: 64
 
 frameworks_supported:
   - megatron-nemo-2509
+  - megatron-nemo-rocm1010
 megatron_parallelism_supported:
   - dp
   - tp

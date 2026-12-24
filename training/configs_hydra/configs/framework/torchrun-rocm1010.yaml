@@ -1,0 +1,16 @@
+defaults:
+  - torchrun
+  - _self_
+
+name: torchrun-rocm1010
+python_environment: ${abs_path:envs/benchmarks/rocm10/.venv}
+singularity_container: ${abs_path:/opt/software/containers/images/users/dci/uv-rocm10.sif}
+
+# Note: Adastra only runs containers deployed under /opt/software/containers/images/users/<group>/,
+# hence the absolute singularity_container path (built from envs/benchmarks/rocm10/*.def).
+env:
+  # Overrides base.yaml experiment.env (framework env is applied last): on MI300A,
+  # expandable_segments + max_split_size_mb:128 inflates the caching allocator to
+  # ~100 GiB reserved/rank (7 GiB live) and the node OOM-kills the job (probe job 6397180).
+  PYTORCH_CUDA_ALLOC_CONF: "expandable_segments:True"
+  FSDP_LOW_HOST_RAM_LOADING: "1"    # run-fsdp.sh: meta-device loading on non-main ranks (MI300A unified HBM)

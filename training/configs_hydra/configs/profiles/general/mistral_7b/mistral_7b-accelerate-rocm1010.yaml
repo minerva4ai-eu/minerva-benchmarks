@@ -1,0 +1,8 @@
+# @package _global_
+# Machine-independent benchmark profile, merged on top of --config-name at runtime:
+#   bash minerva-cli.sh run --config-name Adastra-singularity --profile general/mistral_7b/mistral_7b-accelerate-rocm1010
+
+selection:
+  models: [mistral_7b]
+  frameworks: [accelerate-rocm1010]
+  datasets: [squadv2]

@@ -5,6 +5,29 @@ defaults:
   - _self_
 
 machine:
-  name: Adastra # actual name of super computer running benchmarks
+  name: Adastra-MI300A # actual name of super computer running benchmarks
   name_pattern: Adastra # configuration files naming convention pattern
   runtime_env_mode: venv
+  single_gpu_also_valid: false   # avoid gres=gpu:1 on multi-GPU jobs
+  env:
+    # RCCL over Slingshot: aws-ofi-rccl plugin + libfabric CXI, same settings as the
+    # 'aws-ofi-rccl/1.18.0_rocm7' module
+    NCCL_SOCKET_IFNAME: hsn0,hsn1,hsn2,hsn3
+    NCCL_NET_GDR_LEVEL: 3
+    NCCL_NET_PLUGIN: /opt/software/modulefiles/aws-ofi-rccl/1.18.0_rocm7/librccl-net.so
+    FI_MR_CACHE_MONITOR: kdreg2           # mandatory: libfabric/HSA memory-registration deadlock otherwise
+    FI_CXI_DISABLE_HOST_REGISTER: 1       # HPE-recommended for RCCL on Slingshot
+    HSA_NO_SCRATCH_RECLAIM: 1
+    # The plugin needs libamdhip64.so.7 and libfabric dlopens the unversioned libhsa-runtime64.so:
+    # take both from the framework venv (rocm-unversioned/ is created by envs/benchmarks/rocm10/post-install.sh),
+    # then the plugin and libfabric 1.23.1 (2.x not supported by the plugin)
+    LD_LIBRARY_PATH: "${framework.python_environment}/rocm-unversioned:${framework.python_environment}/lib/python3.12/site-packages/_rocm_sdk_core/lib:${framework.python_environment}/lib/python3.12/site-packages/_rocm_sdk_libraries/lib:/opt/software/modulefiles/aws-ofi-rccl/1.18.0_rocm7:/opt/software/libfabric/1.23.1/lib64:/usr/lib64"
+    # Same as singularity_uv-runtime.def %environment
+    FLASH_ATTENTION_TRITON_AMD_ENABLE: "TRUE"
+    PYTORCH_ROCM_ARCH: gfx942
+    DS_BUILD_OPS: 0
+
+# ROCm: SDPA (AOTriton/CK) is ~2x faster than flash-attn Triton backend on MI300A
+model:
+  combinations:
+    attention_mechanisms: ["default"]

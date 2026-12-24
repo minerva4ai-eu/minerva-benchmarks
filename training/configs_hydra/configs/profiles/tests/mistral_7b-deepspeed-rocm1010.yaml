@@ -1,0 +1,18 @@
+# @package _global_
+# Adastra (ROCm) counterpart of the *-cuda130 test profiles: same settings, rocm1010 framework.
+#   bash minerva-cli.sh run --config-name Adastra-singularity --profile tests/mistral_7b-deepspeed-rocm1010
+selection:
+  models: [mistral_7b]
+  frameworks: [deepspeed-rocm1010]
+  datasets: [alpaca]
+experiment:
+  repeat: 2
+model:
+  max_gpus_scale: "${multiply_int: '2', '${arch.node.gpus_per_node}'}"
+  combinations:
+    global_batch_sizes: [64]
+    batch_sizes: [1]
+    precisions: [bf16]
+    steps: [5]
+    attention_mechanisms: ["default"]   # SDPA: ~2x faster than flash-attn Triton on MI300A
+  parallelism_supported: [fsdp, zero3, zero2]

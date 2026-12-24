@@ -69,6 +69,11 @@ for dir in "$folder_bench"/*/; do
         continue
     fi
     cd "$dir" && uv sync
+    # Optional per-environment post-install step (e.g. ROCm venv fix-ups)
+    if [ -f "post-install.sh" ]; then
+        echo -e "$YELLOW>>$BLUE Running '$dirname/post-install.sh'...$RESET"
+        bash post-install.sh
+    fi
     cd $base_dir
 done
 

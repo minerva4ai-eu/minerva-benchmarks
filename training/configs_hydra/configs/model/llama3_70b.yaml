@@ -27,7 +27,11 @@ frameworks_supported:
   - accelerate-cuda130
   - deepspeed-cuda128
   - deepspeed-cuda130
+  - torchrun-rocm1010
+  - accelerate-rocm1010
+  - deepspeed-rocm1010
   - megatron-nemo-2509
+  - megatron-nemo-rocm1010
 parallelism_supported:
   - fsdp
   - zero3

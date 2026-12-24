@@ -1,0 +1,18 @@
+# @package _global_
+# Machine-independent benchmark profile, merged on top of --config-name at runtime:
+#   bash minerva-cli.sh run --config-name Adastra-singularity --profile general/llama3_70b/llama_70b-deepspeed-rocm1010
+
+selection:
+  models: [llama3_70b]
+  frameworks: [deepspeed-rocm1010]
+  datasets: [squadv2]
+
+model:
+  combinations:
+    batch_sizes: [2, 4]
+  megatron_parallelism_supported:
+    - tp
+    - pp
+    - dp
+  megatron_parallelism_allowed:
+    tp: ["${arch.node.gpus_per_node}"]

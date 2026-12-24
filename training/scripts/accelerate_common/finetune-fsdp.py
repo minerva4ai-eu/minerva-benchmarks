@@ -30,6 +30,10 @@ from torch.distributed.algorithms._checkpoint.checkpoint_wrapper import (
     apply_activation_checkpointing,
     checkpoint_wrapper,
 )
+from torch.distributed.checkpoint.state_dict import (
+    StateDictOptions,
+    set_model_state_dict,
+)
 from torch.distributed.fsdp import (
     BackwardPrefetch,
     FullStateDictConfig,
@@ -130,20 +134,55 @@ def wrap_fsdp(model, dtype, v2: bool = True, max_comm_comp_overlap: bool = False
         # If initialized on meta device:
         current_device = torch.cuda.current_device()
 
-        for param in model.parameters():
-            if param.is_meta:
-                param.data = torch.empty_like(param.data, device=current_device)
+        # With transformers' RAM-efficient FSDP loading (ACCELERATE_USE_FSDP=1 +
+        # FSDP_CPU_RAM_EFFICIENT_LOADING=1, see run-fsdp.sh) only local rank 0 loads the
+        # checkpoint; the other ranks get zero/meta placeholders and transformers expects
+        # the caller to broadcast rank 0's weights. fully_shard() does not, so without
+        # this every rank but 0 would train on zero shards. Keep rank 0's full state dict
+        # (CPU, not yet sharded) and broadcast it into the shards once wrapping is done.
+        from transformers.integrations import is_fsdp_enabled
+
+        broadcast_from_rank0 = dist.get_world_size() > 1 and is_fsdp_enabled()
+        full_state_dict = (
+            model.state_dict()
+            if broadcast_from_rank0 and is_main_process(dist.get_rank())
+            else {}
+        )
+
+        # Materialize meta tensors just before sharding each module, not all
+        # up front: on MI300A (unified HBM) materializing the whole model on
+        # every rank before sharding peaks at 4x the full model in host RAM
+        # and OOM-kills the step. Sharding per layer frees the unsharded copy.
+        def _materialize(module):
+            # recurse=True: decoder layers hold their params in submodules;
+            # already-sharded params are no longer meta, so re-runs are no-ops.
+            for param in module.parameters():
+                if param.is_meta:
+                    param.data = torch.empty_like(param.data, device=current_device)
 
         for module in model.modules():
             if isinstance(module, layer_classes):
+                _materialize(module)
                 fully_shard(
                     module,
                     mp_policy=mp_policy,
                 )
+        _materialize(model)
         fully_shard(
             model,
             mp_policy=mp_policy,
         )
+
+        if broadcast_from_rank0:
+            logger.info("Broadcasting rank 0 weights into the FSDP shards...")
+            set_model_state_dict(
+                model,
+                full_state_dict,
+                options=StateDictOptions(
+                    full_state_dict=True, broadcast_from_rank0=True
+                ),
+            )
+            del full_state_dict
 
         if max_comm_comp_overlap:
             # Enable backward prefetch explicitly across the fully_shard mesh

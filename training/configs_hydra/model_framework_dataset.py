@@ -33,6 +33,11 @@ FRAMEWORKS = [
     "deepspeed-cuda128",
     "deepspeed-cuda130",
     "megatron-nemo-2509",
+    "accelerate-rocm1010",
+    "torchrun-rocm1010",
+    "deepspeed-rocm1010",
+    "deepspeed-accelerate-rocm1010",
+    "megatron-nemo-rocm1010",
 ]
 DATASETS = ["alpaca", "squadv2", "tulu-3-sft-mixture"]
 

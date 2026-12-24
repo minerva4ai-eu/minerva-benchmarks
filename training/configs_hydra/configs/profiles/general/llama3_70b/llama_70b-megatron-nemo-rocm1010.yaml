@@ -1,0 +1,16 @@
+# @package _global_
+# Machine-independent benchmark profile, merged on top of --config-name at runtime:
+#   bash minerva-cli.sh run --config-name Adastra-singularity --profile general/llama3_70b/llama_70b-megatron-nemo-rocm1010
+
+selection:
+  models: [llama3_70b]
+  frameworks: [megatron-nemo-rocm1010]
+  datasets: [tulu-3-sft-mixture]
+
+model:
+  megatron_parallelism_supported:
+    - tp
+    - pp
+    - dp
+  megatron_parallelism_allowed:
+    tp: ["${arch.node.gpus_per_node}"]

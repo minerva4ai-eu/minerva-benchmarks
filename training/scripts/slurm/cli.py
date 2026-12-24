@@ -749,14 +749,21 @@ def results(jobids, output, root, extra_jobids):
     "--models",
     type=str,
     default="",
-    help="Comma separated model names to prepare (default: all supporting megatron-nemo-2509).",
+    help="Comma separated model names to prepare (default: all supporting the selected --framework).",
+)
+@click.option(
+    "--framework",
+    type=str,
+    default="megatron-nemo-2509",
+    show_default=True,
+    help="Megatron/NeMo framework config to prepare for (e.g. 'megatron-nemo-rocm1010' on Adastra).",
 )
 @click.option(
     "--dry-run",
     is_flag=True,
     help="Compose configs and list the jobs without submitting them.",
 )
-def prepare(configs_path, config_name, runs_dir, models, dry_run):
+def prepare(configs_path, config_name, runs_dir, models, framework, dry_run):
     """Prepare things for benchmarks to run by launching a slurm job to preprocess models/datasets"""
     # TODO: Check desired behavior
     if config_name == DEFAULT_CONFIG_NAME:
@@ -767,8 +774,8 @@ def prepare(configs_path, config_name, runs_dir, models, dry_run):
             f"\t{u.FAILURE_HEAVY} {u.RED}!ERROR! Make sure to provide the correct '--config-name' pointing to a .yaml configuration profile inside {DEFAULT_CONFIGS_PATH}{u.RESET}"
         )
         exit(1)
-    """Submit one SLURM job running only the megatron-nemo-2509 preparation stage for every model/dataset."""
-    megatron_prepare(configs_path, config_name, runs_dir, models, dry_run)
+    """Submit one SLURM job running only the Megatron/NeMo preparation stage for every model/dataset."""
+    megatron_prepare(configs_path, config_name, runs_dir, models, dry_run, framework)
 
 
 def megatron_prepare(
@@ -777,6 +784,7 @@ def megatron_prepare(
     runs_dir,
     models,
     dry_run,
+    framework="megatron-nemo-2509",
 ):
     from copy import deepcopy
 
@@ -786,7 +794,6 @@ def megatron_prepare(
     from hydra.core.global_hydra import GlobalHydra
     from omegaconf import OmegaConf
 
-    framework = "megatron-nemo-2509"
     selected = [m.strip() for m in models.split(",") if m.strip()]
     for m in selected:
         if m not in mfd.MODELS:

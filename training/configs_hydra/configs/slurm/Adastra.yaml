@@ -4,4 +4,13 @@ defaults:
 
 sbatch:
   gpus_per_node: ${arch.node.gpus_per_node}
-  cpus_per_task: <must fill in> 
+  cpus_per_gpu: 24
+  cpus_per_task: 96
+  extra_args:
+    # NOTE: no --mem here. --mem=0 was in effect for the FSDP OOM kills
+    # (21-12-2026): the probe peaks at ~180 GiB node RAM on a 501 GiB node
+    # without a memory request, while the FSDP steps OOM-kill with it.
+    # Re-add an explicit --mem=<GiB> if the cluster requires one.
+    - "--hint=nomultithread"
+    - "--exclusive"
+    - "--time=08:00:00"
