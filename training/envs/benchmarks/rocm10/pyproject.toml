@@ -1,0 +1,71 @@
+[project]
+name = "training-env-rocm1010"
+version = "0.1.0"
+requires-python = "==3.12.*"
+dependencies = [
+  # Training stack pinned to the same versions as cuda130-flash-attn/uv.lock
+  # (cross-site comparability + API compat with scripts, e.g. logging_dir)
+  "setuptools",
+  "accelerate==1.14.0",
+  "bitsandbytes==0.49.2",
+  "datasets==5.0.0",
+  "deepspeed==0.19.3",
+  "einops",
+  "evaluate",
+  "huggingface-hub",
+  "hydra-core",
+  "kagglehub",
+  "lightning==2.6.5",
+  "matplotlib",
+  "memray",
+  "numpy",
+  "pandas",
+  "peft==0.19.1",
+  "ray",
+  "scikit-learn",
+  "scipy",
+  "seaborn",
+  "sentencepiece",
+  "tiktoken",
+  "tokenizers",
+  # MI300A only (gfx942): avoids pulling every arch (gfx1010, ...)
+  "torch[device-gfx942]==2.14.0+rocm10.1.0",
+  "torchvision[device-gfx942]==0.29.0a0+rocm10.1.0",
+  # explicit pin = enables the pre-release for this transitive dep only
+  "amd-torchvision-device-gfx942==0.29.0a0+rocm10.1.0",
+  "torchao==0.17.0",
+  "torchdata",
+  "torchmetrics",
+  "torchtune==0.6.1",
+  "transformers==5.14.1",
+  "trl==1.9.0",
+  "safetensors",
+  "tensorboardx",
+  "rich",
+  "pyyaml",
+  "python-dotenv",
+  "tqdm",
+  "psutil",
+  "prompt-toolkit2",
+  "packaging",
+  "ninja",
+  # flash-attn: installed in the .def (Triton AMD backend, no wheel on ROCm)
+  # pynvml:     NVIDIA only, gpu_monitor.py falls back to zeros on AMD
+]
+
+# ROCm wheels only exist for linux x86_64
+[tool.uv]
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+# AMD index also mirrors generic packages (fsspec, ...) with fewer versions:
+# pick the best version across AMD + PyPI instead of "first index wins".
+index-strategy = "unsafe-best-match"
+
+# Not explicit: torch[device-all] pulls ROCm runtime wheels from this index too
+[[tool.uv.index]]
+name = "amd-rocm1010"
+url = "https://stable.repo.amd.com/rocm/whl-next/"
+
+[tool.uv.sources]
+torch = { index = "amd-rocm1010" }
+torchvision = { index = "amd-rocm1010" }
+amd-torchvision-device-gfx942 = { index = "amd-rocm1010" }

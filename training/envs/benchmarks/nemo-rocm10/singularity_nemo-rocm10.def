@@ -1,0 +1,162 @@
+Bootstrap: docker
+From: ubuntu:24.04
+
+# NeMo 2.5 / Megatron-Core 0.14 (same versions as nvcr.io/nvidia/nemo:25.09, see ../nemo-2509)
+# on the ROCm 10.1.0 PyTorch wheels - Adastra MI300A (gfx942).
+#
+# Build (from training/envs/benchmarks/nemo-rocm10), with Transformer Engine (ROCm fork: TE layer
+# spec, CK fused attention, fp8; ~3.5 h, TE is most of it):
+#   apptainer build singularity_nemo-rocm10.sif singularity_nemo-rocm10.def
+# Without TE (~30 min; Megatron local spec + apex, same speed on Qwen2.5-7B but ~20 GB/GPU more memory):
+#   apptainer build --build-arg INSTALL_TE=0 singularity_nemo-rocm10.sif singularity_nemo-rocm10.def
+# Build with APPTAINER_TMPDIR on a local disk (e.g. /tmp/$USER-apptainer), not Lustre.
+# The venv equivalent of this %post is post-install.sh (INSTALL_TE=1 bash post-install.sh).
+# Adastra only runs images deployed under /opt/software/containers/images/users/<group>/,
+# see framework/megatron-nemo-rocm1010.yaml.
+#
+# Same /app/uv-env layout as ../rocm10 (uv-rocm10.sif): the machine-level
+# APPTAINERENV_LD_LIBRARY_PATH (aws-ofi-rccl + libfabric, machine/Adastra) applies to both images.
+
+%arguments
+    # uv >= 0.14 rejects the rocm-sdk-core 10.1.0 wheel (console script "amdclang++"); keep the
+    # version that produced/validated uv.lock
+    UV_VERSION=0.11.33
+    INSTALL_TE=1
+    TE_TAG=v2.8_rocm
+    MAX_JOBS=32
+
+%labels
+    Version         1.0.0
+    Description     MINERVA training benchmarks NeMo 2.5 / Megatron-Core 0.14 environment built with uv
+                    ROCm 10.1.0 (PyTorch wheels ship the ROCm runtime) - Adastra MI300A (gfx942)
+    InstallMethod   uv
+    TransformerEngine {{ INSTALL_TE }} ({{ TE_TAG }})
+
+%files
+    pyproject.toml /app/uv-env/pyproject.toml
+    uv.lock /app/uv-env/uv.lock
+    prebuild_apex_ops.py /app/uv-env/prebuild_apex_ops.py
+    patch_site_packages.py /app/uv-env/patch_site_packages.py
+
+%post
+    set -e
+    _CWD="/app/uv-env"
+    _SP="$_CWD/.venv/lib/python3.12/site-packages"
+    export MAX_JOBS={{ MAX_JOBS }}
+
+    cd "$_CWD"
+
+    echo "==> Installing system dependencies..."
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates curl git \
+        build-essential \
+        libnuma1 libelf1t64 libdrm2 libdrm-amdgpu1 \
+        libhwloc15 libnl-3-200
+
+    echo "==> Installing uv {{ UV_VERSION }}..."
+    curl -LsSf https://astral.sh/uv/{{ UV_VERSION }}/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh
+    uv --version
+
+    rm -rf /var/lib/apt/lists/*
+
+    echo "==> Installing packages from pyproject.toml with uv..."
+    export UV_PYTHON_INSTALL_DIR=/app/uv-python   # not under /root
+    export UV_NO_DEV=1
+    uv sync --locked
+    export PATH="$_CWD/.venv/bin:$PATH"
+    echo "==> Patching site-packages for torch 2.14 (modelopt torch.onnx._globals)..."
+    python "$_CWD/patch_site_packages.py" "$_SP"
+
+    echo "==> Expanding the ROCm devel tree (hipcc, headers, device libs) from rocm-sdk-devel..."
+    rocm-sdk init
+    export ROCM_HOME="$(rocm-sdk path --root)"
+    export ROCM_PATH="$ROCM_HOME"
+    export PYTORCH_ROCM_ARCH=gfx942
+    echo "ROCM_HOME=$ROCM_HOME"
+
+    echo "==> Exposing ROCm runtime from wheels under unversioned names (libfabric hmem/rocr dlopen)..."
+    ROCM_CORE_LIB="$_SP/_rocm_sdk_core/lib"
+    mkdir -p /opt/rocm/lib
+    ln -sf "$(ls "$ROCM_CORE_LIB"/libhsa-runtime64.so.* | head -1)" /opt/rocm/lib/libhsa-runtime64.so
+    ln -sf "$(ls "$ROCM_CORE_LIB"/libamdhip64.so.* | head -1)" /opt/rocm/lib/libamdhip64.so
+    ls -l /opt/rocm/lib
+
+    echo "==> Pre-building apex ROCm kernels (JIT op_builder) into the image..."
+    export TORCH_EXTENSIONS_DIR=/app/torch_extensions
+    python "$_CWD/prebuild_apex_ops.py"
+
+    if [ "{{ INSTALL_TE }}" = "1" ]; then
+        # The TE build is ~2.5 h (CK attention kernels): the wheel is kept in the build host's /tmp
+        # (%post sees the host /tmp) and reused by later builds of this def. Delete it to force a rebuild.
+        _TE_WHEELS="/tmp/nemo-rocm10-te-wheels/{{ TE_TAG }}"
+        if ! ls "$_TE_WHEELS"/transformer_engine-*.whl >/dev/null 2>&1; then
+            echo "==> Building Transformer Engine {{ TE_TAG }} (ROCm fork) for gfx942..."
+            # unique clone dir: a leftover from an interrupted build would break git clone
+            _TE_SRC="$(mktemp -d /tmp/te-build.XXXXXX)"
+            git clone --depth 1 --branch "{{ TE_TAG }}" --recursive \
+                https://github.com/ROCm/TransformerEngine.git "$_TE_SRC"
+            uv pip install --python "$_CWD/.venv/bin/python" "cmake<4"   # 3rdparty CMake files predate cmake 4
+            # TE's CMake finds hip/hiprtc/hipblaslt configs only through CMAKE_PREFIX_PATH or PATH (not ROCM_PATH)
+            # CK fused attention only: AOTriton off (then NVTE_FUSED_ATTN_AOTRITON=0 at runtime, %environment)
+            (cd "$_TE_SRC" && \
+                CMAKE_PREFIX_PATH="$ROCM_HOME" PATH="$ROCM_HOME/bin:$PATH" HIP_PATH="$ROCM_HOME" \
+                NVTE_FRAMEWORK=pytorch NVTE_ROCM_ARCH=gfx942 NVTE_USE_ROCM=1 NVTE_USE_HIPBLASLT=1 \
+                NVTE_FUSED_ATTN_CK=1 NVTE_FUSED_ATTN_AOTRITON=0 \
+                uv build --wheel --no-build-isolation --python "$_CWD/.venv/bin/python" --out-dir "$_TE_SRC/dist" .)
+            mkdir -p "$_TE_WHEELS"
+            cp "$_TE_SRC"/dist/transformer_engine-*.whl "$_TE_WHEELS"/
+            rm -rf "$_TE_SRC"
+        else
+            echo "==> Reusing Transformer Engine wheel from $_TE_WHEELS"
+        fi
+        uv pip install --python "$_CWD/.venv/bin/python" "$_TE_WHEELS"/transformer_engine-*.whl
+        python -c "import transformer_engine as t, transformer_engine.pytorch; print('transformer_engine', t.__version__)"
+    fi
+
+    ln -sf "$_CWD/.venv/bin/python" /usr/local/bin/python
+    ln -sf "$_CWD/.venv/bin/python" /usr/local/bin/python3
+
+    echo "==> Done. Environment installed at $_CWD/.venv"
+
+%environment
+    export LC_ALL=C.UTF-8
+    export LANG=C.UTF-8
+    export UV_PROJECT_ENVIRONMENT=/app/uv-env/.venv
+    # ROCm devel tree expanded by 'rocm-sdk init' (hipcc/ninja needed by the apex JIT loader)
+    export ROCM_HOME=/app/uv-env/.venv/lib/python3.12/site-packages/_rocm_sdk_devel
+    export ROCM_PATH=$ROCM_HOME
+    export HIP_PATH=$ROCM_HOME
+    export PATH=/app/uv-env/.venv/bin:$ROCM_HOME/bin:/usr/local/bin:$PATH
+    # apex kernels are pre-installed as apex/<op>.so (prebuild_apex_ops.py): no JIT at runtime.
+    # Only a JIT build of an op that was not pre-built would land here (in the overlay).
+    export TORCH_EXTENSIONS_DIR=/app/torch_extensions
+    # MI300A only
+    export PYTORCH_ROCM_ARCH="gfx942"
+    # Transformer Engine (INSTALL_TE=1 only, no effect otherwise): AOTriton not built in, and the
+    # AITER asm v3 FMHA kernels only ship for 304-CU MI300X / 80-64-CU MI308 ('invalid resource
+    # handle' on the 228-CU MI300A): CK tile v2 kernels
+    export NVTE_FUSED_ATTN_AOTRITON=0
+    export NVTE_CK_USES_FWD_V3=0
+    export NVTE_CK_USES_BWD_V3=0
+
+%runscript
+    exec python "$@"
+
+%test
+    set -e   # a failing check must fail the build
+    # The image is read-only during %test: give NeMo/HF/matplotlib a writable home
+    export HOME=$(mktemp -d) HF_HOME=$(mktemp -d) MPLCONFIGDIR=$(mktemp -d)
+    echo "--- Python version ---"
+    python --version
+    echo "--- torch / ROCm ---"
+    python -c "import torch; print(torch.__version__, 'HIP', torch.version.hip, 'GPUs', torch.cuda.device_count())"
+    echo "--- NeMo / Megatron-Core ---"
+    python -c "import megatron.core, nemo; from nemo.collections import llm; from nemo.collections.llm import import_ckpt; print('megatron-core', megatron.core.__version__, 'nemo', nemo.__version__)"
+    # apex ops must load pre-installed (apex/<op>.so), never through the JIT path
+    python -c "import amp_C, fused_layer_norm_cuda, fused_weight_gradient_mlp_cuda as w; f = w._load_module().__file__; assert f.endswith('apex/fused_weight_gradient_mlp_cuda.so'), f; print('apex kernels: ok (pre-installed)')"
+    # patch_site_packages.py: apex-without-TE RMSNorm fallback, with params_dtype honoured
+    if python -c "import transformer_engine" 2>/dev/null; then
+        python -c "import transformer_engine as t, transformer_engine.pytorch; from megatron.core.models.gpt.gpt_layer_specs import get_gpt_layer_with_transformer_engine_spec as f; print('transformer_engine', t.__version__, f().submodules.self_attention.submodules.linear_qkv.__name__)"
+    fi
+    python -c "import torch; from megatron.core.transformer import TransformerConfig; from megatron.core.fusions.fused_layer_norm import FusedLayerNorm; c = TransformerConfig(num_layers=1, hidden_size=64, num_attention_heads=4, normalization='RMSNorm', params_dtype=torch.bfloat16, bf16=True); m = FusedLayerNorm(config=c, hidden_size=64); assert type(m) is torch.nn.RMSNorm and m.weight.dtype == torch.bfloat16, m; print('megatron patches: ok')"
